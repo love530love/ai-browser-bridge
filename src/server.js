@@ -28,6 +28,7 @@ import { resolveTarget } from './locator-resolver.js';
 import { createOcrAdapter } from './ocr-adapter.js';
 import { ocrTab } from './ocr-tool.js';
 import { captchaReadCharacter } from './captcha-tool.js';
+import { anchorCall } from './anchor-tool.js';
 import { PERCEPTION_MATRIX } from './perception-contract.js';
 import { createLocalStore, LOCAL_STORE_EXCLUDED } from './local-store.js';
 import { BUILD_ID } from './build-identity.js';
@@ -142,7 +143,7 @@ function withContentBoundaries(result) {
   }
   return next;
 }
-export function createBridge(config, { audit = () => {}, timeoutMs = 20000, modelLoader, desktopAdapter: suppliedDesktopAdapter, leaseStateFile = join(stateDir, 'tab-leases.json'), agentPolicyFile = join(stateDir, 'agents.json'), localStoreFile = join(stateDir, 'bridge.db'), maintenanceStateFile = null, requireAgentIdentity = false, reloadVerifyTimeoutMs = RELOAD_VERIFY_TIMEOUT_MS, launchConnectTimeoutMs = LAUNCH_CONNECT_TIMEOUT_MS, desktopTargetTtlMs = 30000, autoLaunchBrowser = config.autoLaunchBrowser === true, browserTarget = config.browserTarget ?? null, uploadConfigPath = configPath, lifecycleStartup = null, deploymentRoot = ROOT, deploymentConfigPath = configPath, onRestartRequested = null, exitAfterRestart = null } = {}) {
+export function createBridge(config, { audit = () => {}, timeoutMs = 20000, modelLoader, desktopAdapter: suppliedDesktopAdapter, leaseStateFile = join(stateDir, 'tab-leases.json'), agentPolicyFile = join(stateDir, 'agents.json'), localStoreFile = join(stateDir, 'bridge.db'), anchorStoreFile = join(stateDir, 'anchors.json'), maintenanceStateFile = null, requireAgentIdentity = false, reloadVerifyTimeoutMs = RELOAD_VERIFY_TIMEOUT_MS, launchConnectTimeoutMs = LAUNCH_CONNECT_TIMEOUT_MS, desktopTargetTtlMs = 30000, autoLaunchBrowser = config.autoLaunchBrowser === true, browserTarget = config.browserTarget ?? null, uploadConfigPath = configPath, lifecycleStartup = null, deploymentRoot = ROOT, deploymentConfigPath = configPath, onRestartRequested = null, exitAfterRestart = null } = {}) {
   config = { ...config, uploadRoots: config.uploadRoots ?? [], uploadMaxBytes: config.uploadMaxBytes ?? DEFAULT_UPLOAD_MAX_BYTES };
   // Upload policy is read from disk on demand, cached by mtime. The old code
   // snapshotted config once at boot: `allow-upload-root` DID write the file,
@@ -2186,6 +2187,24 @@ export function createBridge(config, { audit = () => {}, timeoutMs = 20000, mode
         args,
         store: getLocalStore(),
         adapter: getOcrAdapter(),
+        callTool: (toolName, toolArgs) => call(toolName, { ...toolArgs, ...routing }, owner, context)
+      });
+    }
+    // Anchors: a saved element identity that relocates after a re-render. Only
+    // the public actions are answered here - list/delete are service-local and
+    // save/locate submit page children through call(), so governance applies
+    // twice. The internal extract/candidates actions are forwarded to the page
+    // unchanged and are never intercepted, which is also what stops a child
+    // call from recursing into this branch.
+    if ((name === 'browser_anchor' && ['locate', 'list'].includes(args.action)) ||
+        (name === 'browser_anchor_write' && ['save', 'delete'].includes(args.action))) {
+      const routing = {
+        ...(typeof args.agent === 'string' && args.agent.trim() ? { agent: args.agent } : {}),
+        ...(typeof args.hostId === 'string' ? { hostId: args.hostId } : {})
+      };
+      return anchorCall({
+        args,
+        storeFile: anchorStoreFile,
         callTool: (toolName, toolArgs) => call(toolName, { ...toolArgs, ...routing }, owner, context)
       });
     }

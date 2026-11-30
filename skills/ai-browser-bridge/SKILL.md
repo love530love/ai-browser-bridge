@@ -40,6 +40,31 @@ using the reported role and name. A candidate score is a deterministic rank
 with a named basis, not a probability, and coverage.complete:false forbids
 claiming the element does not exist.
 
+A located element can be remembered instead of re-found. browser_anchor_write
+{action:"save", tabId, ref, name} stores a privacy-tier-P anchor for the
+current element: only keyed hashes (HMAC-SHA256 with a local random salt) of
+attributes and text, the ancestor tag skeleton, a normalized rect and a page
+key bound to origin+pathname - never plaintext labels, URLs or values. When a
+site redesign breaks selectors, browser_anchor {action:"locate", tabId, name}
+rescans the page and ranks candidates by attribute and text hash Jaccard,
+skeleton suffix and geometry. Read its status literally: found needs the score
+threshold and a margin over the runner-up; ambiguous means several plausible
+matches you must choose from; partial means the scan was truncated; not_found
+is only valid when coverage.complete is true; page_mismatch means the anchor
+belongs to a different origin+path. browser_anchor {action:"list"} and
+browser_anchor_write {action:"delete"} are service-local and need no browser.
+Save an anchor after a stable, verified interaction; a locate guess is never
+proof of the right element - confirm with a bounded verification before any
+write.
+
+For the page's prose, browser_read accepts format:"markdown" and returns a
+GitHub-flavored Markdown projection of the visible page (headings, lists,
+links, tables, fenced code, blockquotes, images) under the same size and
+deadline budget as format:"text" (the default). The reply names its format,
+truncation is marked inside the text, and cheap mode ignores the format and
+says so with formatIgnored. Markdown is a projection of visible text, not an
+article extractor: navigation and boilerplate remain.
+
 When the text is painted into a canvas, image, video or other pixels rather than
 the DOM, call browser_ocr. It runs Windows.Media.Ocr locally with no weights,
 API key or network, and returns untrusted lines with pixel boxes, CSS rects and

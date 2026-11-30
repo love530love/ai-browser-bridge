@@ -1,3 +1,29 @@
+## 0.53.0 — 2026-11-30（**锚点重定位（隐私 P 档）/ browser_read Markdown 导出（152 工具）**）
+
+触发：用户调研 [Scrapling](https://github.com/d4vinci/Scrapling) 的「自适应选择器」后询问是否引入；确认走「借鉴思想、不引入依赖」路线，并拍板两个口径——锚点隐私档位 = **P：仅哈希特征**，Markdown 交付面 = **仅 `browser_read` 内联**。要达到「网站改版后选择器失效仍能找回元素」，不能只靠重读页面，还要能把一次已验证的定位固化成特征锚点。
+
+### 交付
+
+- **两个新工具（150 → 152）**：`browser_anchor`（只读：`locate`/`list`，内部动作 `extract`/`candidates` 不对调用方文档化）与 `browser_anchor_write`（`save`/`delete`）。`save` 在已核实 ref 上提取特征并落盘；`locate` 重扫当前页并把候选逐项打分：属性哈希 Jaccard 0.4 + 文本哈希 Jaccard 0.35 + 祖先骨架后缀匹配 0.1 + 归一化几何 0.15（中心 0.7 + 尺寸 0.3）。`found` 需 score ≥ 0.6 且领先次名 ≥ 0.1；≥ 0.45 且无领先回 `ambiguous`；扫描被截断且无强匹配回 `partial`；`not_found` 只在 `coverage.complete:true` 时成立；锚点与当前 origin+path 不符回 `page_mismatch`。回执带 `selection`、前 10 个候选、`coverage`、`thresholds` 与逐状态 `recommendedNextAction`。
+- **隐私 P 档存储（`.local/anchors.json`，与 `bridge.db` 分家）**：页面侧只提取 token（拉丁词 + 汉字双字组 ≤24、`key=token` 属性对 ≤24），服务侧用本地随机 salt（`randomBytes(16)`）+ HMAC-SHA256 存 16 位十六进制哈希；明文属性值、文本、URL 一律不落盘（skeleton 标签链与 rect 是设计内的结构事实），回执只露 pageKey 前 8 位作为 `pageScope`。pageKey = HMAC(salt, `page\n{origin}{pathname}`)。文件 0600、目录 0700、原子写（`…{pid}.tmp` + rename）；ENOENT 生成新 salt，损坏或版本陌生 → `available:false` 且**绝不覆盖**原文件。
+- **`browser_read format:"markdown"`**：DOM→GFM 投影——标题、嵌套列表、链接、表格（≤50 行 × 12 列，GFM 管道与分隔行）、围栏代码（带 language class）、引用、图片、行内 strong/em/code/del；拒绝 `javascript:/vbscript:/data:/blob:` 与超长 URL；沿用同一 `max`/截止预算，硬截断写 Unicode 省略号标记 `…[markdown truncated at …]`；回执新增 `format` 字段，`partial` 判定把 markdown 截断计算在内；cheap 模式恒回纯文本并回 `formatIgnored`。
+- **页面侧 `browser_anchor` op**：`extract` 走 `stateForRef`/`bareRef` 与敏感元素守卫，stale 回与全项目同型的 `Stale element reference. … [stale_ref generation=…]`；`candidates` 按 tag 预筛（缺省 `body *`），上限默认 120、最大 200，8000 节点/1500ms 双界，且用 `rememberState(…, false)` 记录辅助快照，不顶掉最近一次读取快照；`coverage` 如实报告 `scanned/matched/capped/scanTruncated`。
+- **注册与路由**：`browser_anchor` 进 read 组与别名（锚点/anchor/relocate/重定位/选择器失效/selector broke），文本索引仍在 4000 字节上限内；能力引导新增 `anchor-relocation`（排在 `locate-target` 之前，改版失效优先走锚点）与 `markdown-page-text`；server 侧在策略评估之后拦截服务本地动作，内部 `extract`/`candidates` 继续下发 worker 白名单，杜绝递归。
+
+### 验收
+
+- 全量 `npm test` → **1160/1160**（exit 0，0 fail）。新增 `test/anchor.test.js` 9 项：注册/索引/别名/引导路由、schema 边界（`Invalid action/name/tag/maxCandidates`、`Missing argument`、`Unknown argument`）、存储隐私（磁盘含 salt、不含明文 token/示例文本/URL，skeleton 明文按设计）、损坏文件降级且不覆盖、打分确定性（相同 = 1、不同 < 0.2、骨架后缀 0.8、异 salt < 0.6）、save 不回显原始 token、locate 排序与五种状态（含 page_mismatch 与 coverage partial）、list/delete 不触浏览器、page.js/worker.js/server.js 源码契约钉。新增 `test/read-markdown.test.js` 4 项：schema 枚举与非法值拒绝、`safeUrl` 与敏感源排除断言、块级渲染形状 + Unicode 截断标记 + 接线（`useMarkdown`/三元收集/`format` 字段/`formatIgnored`）、引导路由（markdown 目标命中、纯文本阅读不被吞）。
+- 源码契约：worker 白名单在 `browser_prepare_action` 之后插入 `browser_anchor`（保持既有 cnipa 测试切片锚 `['browser_read', 'browser_at'` 不变）；锚点 op 的 stale 错误绑定 `const generation`，与全项目 canonical 消息同型。
+- **已部署（2026-11-30 17:43–17:44 +0800）**：`restart-service-when-idle --apply` intent `fe8574c6…`，pid 30896 → **86204**，`serviceVersion:"0.53.0"`、`runningBuildId = diskBuildId = 7bcb8d6a…`、`deploymentStale:false`。两宿主各自 `chrome.runtime.reload` 自载到 0.53.0（`foregroundTaken:false`、`errorJournal.state:"none_recorded"`）：`h-0b47a521c4384e90beb4`（系统 Chrome 156.0.8078.49，session `350dbebb…` → `8425eff0…`）与 `h-b76b872f85d347a49e00`（内嵌 Chrome 158.0.8127.89，session `bc398482…` → `1ed8dfb9…`）；复验 `browser_hosts` 两宿主均 `extensionVersion:"0.53.0"`、warnings 为空。`status` → `extensionVersionSkew:false`、`upgradeRequired:false`、`actionRequired:[]`；`browser_health.toolSurface` → `status:"current"`、`toolCount:152`、`coreToolCount:24`、hash `83a98a3df2076fc3`、`staleToolSurface:false`；`heartbeat` → `verdict:"clean"`、`provenClean:true`、`findings:[]`、`degraded:false`。
+- **插件**：`node scripts/sync-qoder-plugin.mjs` → `PLUGIN_SYNCED version=0.53.0`；`--check` → `PLUGIN_CHECK_OK version=0.53.0 skillFiles=1`；`--zip` → `qoder-plugin/dist/ai-browser-bridge-0.53.0.zip`（**22876 字节**，SHA256 `95d1e13e639e9637279415899fc06ca9eaf712f5b4a5820cec4dc8ab805898d6`）。`qoder plugin install <仓库>/qoder-plugin/ai-browser-bridge --scope user --json` → `ai-browser-bridge@local v0.53.0`（`plugins/cache/local/ai-browser-bridge/0.53.0`）；独立 stdio 探针经该目录 `bin/launch-bridge.mjs` 实测 **152** 工具、`browser_anchor`/`browser_anchor_write` 齐全、`browser_read.format` 枚举 `["text","markdown"]`、两个资源齐全。当前会话 MCP schema 仍可能缓存 150，新会话才注入 152。
+
+### 边界
+
+- 锚点只在「同一 origin+pathname 内的改版」有证据力：路径变化回 `page_mismatch` 而非硬匹配；扫描有界，`partial` 只表示范围截断，不代表元素不存在。
+- 哈希匹配无法区分两个文本/属性完全相同的学生按钮——`ambiguous` 必须显式选择；locate 命中只是候选证据，写入前仍须做有界 `expect` 验证。
+- 几何分数对布局整体位移敏感，改版若同时改样式与结构，仍可能落到 `ambiguous`/`partial`。
+- Markdown 是可见文本投影，不是 Readability 式正文抽取（导航/页脚保留）；canvas/图片文字不在其中，需要 `browser_ocr`。
+
 ## 0.52.0 — 2026-11-24（**重型图形验证码一等能力：字符码读图 / 九宫格跨域点选 / 本地靶场实测（150 工具）**）
 
 触发：用户要求把「字符型图形验证码」和「Google 式图片识别物品并连续点选」从零散经验升级为可替代资深工程师的一等能力，并明确「不行就创造/安全激发一个该种重型复杂验证码的处理场景，然后边验证边修」。仓库此前只有 0.20 前后一次四位扭曲码的人工读图记录，没有任何跨域九宫格求解证据；本轮自建本地靶场，用 Bridge 自己驱动，边打边修。

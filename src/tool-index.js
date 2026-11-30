@@ -15,7 +15,7 @@
 export const TOOL_GROUPS = [
   { id: 'read', purpose: '读页面/定位/ref；扫不到就eval', tools: [
     'browser_at', 'browser_read', 'browser_eval', 'browser_eval_verified', 'browser_observe', 'browser_ax_snapshot', 'browser_find_text',
-    'browser_find_element', 'browser_locate', 'browser_ocr', 'browser_shadow_tree', 'browser_frames', 'browser_performance',
+    'browser_find_element', 'browser_locate', 'browser_anchor', 'browser_anchor_write', 'browser_ocr', 'browser_shadow_tree', 'browser_frames', 'browser_performance',
     'browser_wait_for_selector', 'browser_script_inventory', 'browser_source_map', 'browser_event_listeners',
     'browser_dom_snapshot', 'browser_framework_tree', 'browser_css_styles'
   ] },
@@ -90,7 +90,7 @@ const ALIASES = {
   act: ['点击', '输入', '填写', '上传', '附件', 'click', 'fill', 'type', 'upload', 'attach file', '提交', 'submit',
     '滑块', '拼图', '验证码', '安全验证', 'slider', 'slide verify', 'jigsaw', 'captcha', 'puzzle',
     '图片验证码', '字符验证码', '点选', '方格', '图形码', 'image captcha', 'grid captcha', 'click captcha', 'recaptcha'],
-  read: ['读', '文本', '元素', 'text', 'dom', '内容', 'js', 'eval', 'evaluate', '脚本', 'script', 'expression', '执行', 'ocr', '识别文字', '图片文字', '画布文字', '源码', 'source map', 'sourcemap', 'f12', '脚本清单', '脚本列表', '事件监听', 'listener', '监听器', '组件树', 'react', 'vue', 'angular', 'svelte', 'component tree', 'dom快照', 'dom 快照', '框架', 'css', '样式', '层叠', 'cascade'],
+  read: ['读', '文本', '元素', 'text', 'dom', '内容', 'js', 'eval', 'evaluate', '脚本', 'script', 'expression', '执行', 'ocr', '识别文字', '图片文字', '画布文字', '源码', 'source map', 'sourcemap', 'f12', '脚本清单', '脚本列表', '事件监听', 'listener', '监听器', '组件树', 'react', 'vue', 'angular', 'svelte', 'component tree', 'dom快照', 'dom 快照', '框架', 'css', '样式', '层叠', 'cascade', '锚点', 'anchor', 'relocate', '重定位', '选择器失效', 'selector broke'],
   overlay: ['遮挡', '弹窗', '蒙层', 'covered', 'popup', 'toast'],
   tab: ['标签页', '窗口', 'tab', 'navigate', '打开'],
   auth: ['登录', '密码', 'login', 'password', 'cookie', 'token', 'webauthn', 'passkey', 'passkeys', '虚拟认证器', '安全密钥', 'authenticator'],

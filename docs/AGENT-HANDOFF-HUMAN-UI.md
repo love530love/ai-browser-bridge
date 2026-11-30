@@ -4,6 +4,14 @@
 
 ## 目标
 
+## 2026-11-30 接手增量（0.53.0，已部署）：锚点重定位（隐私 P 档）/ Markdown 导出
+
+- **触发**：用户调研 Scrapling 的「自适应选择器」后拍板「A：借鉴思想、不引入依赖」；锚点隐私档位 = P（仅哈希特征），Markdown 交付面 = 仅 `browser_read` 内联。
+- **交付**：两个新工具（152 总量）——`browser_anchor`（locate/list；extract/candidates 为内部动作）与 `browser_anchor_write`（save/delete）。`save` 在已核实 ref 上提取特征；`locate` 重扫页面按「属性哈希 Jaccard 0.4 + 文本哈希 Jaccard 0.35 + 祖先骨架后缀 0.1 + 归一化几何 0.15」打分，`found` 需 ≥0.6 且领先 ≥0.1，`ambiguous` ≥0.45，`not_found` 只在 `coverage.complete` 时成立，跨 origin+path 回 `page_mismatch`。隐私 P 档：页面侧只出 token，服务侧本地随机 salt + HMAC-SHA256 存 16 位哈希，明文不落盘；`.local/anchors.json` 0600 原子写，损坏即 `available:false` 且不覆盖没有。`browser_read` 增加 `format:"markdown"`（GFM：标题/列表/链接/表格/围栏代码/引用/图片，同预算、Unicode 截断标记、cheap 模式回 `formatIgnored`）。
+- **复验**：全量 `npm test` **1160/1160**；新增 `test/anchor.test.js` 9 项 + `test/read-markdown.test.js` 4 项（schema 边界、隐私断言、打分确定性、五状态、源码契约）。技能同步：bridge skill 增加锚点与 Markdown 路由。
+- **部署证据（2026-11-30 17:43–17:44 +0800）**：`restart-service-when-idle --apply` intent `fe8574c6…`，pid 30896 → **86204**，`serviceVersion:"0.53.0"`、`runningBuildId = diskBuildId = 7bcb8d6a…`、`deploymentStale:false`；两宿主 `chrome.runtime.reload` 自载 0.53.0（`foregroundTaken:false`、`errorJournal:"none_recorded"`）：`h-0b47a521c4384e90beb4`（Chrome 156.0.8078.49，session `350dbebb…` → `8425eff0…`）与 `h-b76b872f85d347a49e00`（内嵌 Chrome 158.0.8127.89，session `bc398482…` → `1ed8dfb9…`）；`status` → `extensionVersionSkew:false`、`upgradeRequired:false`、`actionRequired:[]`；`heartbeat` → `verdict:"clean"`、`provenClean:true`、`findings:[]`。插件 `ai-browser-bridge@local v0.53.0` 安装到 `plugins/cache/local/ai-browser-bridge/0.53.0`，stdio 探针 **152** 工具、`browser_read.format` 枚举含 `markdown`、两资源齐全；ZIP `ai-browser-bridge-0.53.0.zip` 22876 字节、SHA256 `95d1e13e…98d6`。旧会话可能缓存 150 工具 schema，新会话才注入 152。
+- **边界**：锚点只对同 origin+path 内的改版有证据力；同文本/属性的多个按钮只能 `ambiguous` 显式选择；locate 命中须有界验证后才可写入；Markdown 是可见文本投影而非正文抽取。
+
 ## 2026-11-24 接手增量（0.52.0，已部署）：重型图形验证码一等能力 / 本地靶场实测
 
 - **触发**：用户要求把字符型图形验证码与 Google 式图片九宫格（识别物品、连续多轮点选）升级为一等能力，并授权「不行就创造/安全激发一个该种重型复杂验证码的处理场景，然后边验证边修」。

@@ -267,6 +267,171 @@ export async function pageOperation(name, args, allowedOrigins, allSites = false
     }
     return { text: chunks.join(''), length, textNodesVisited, textBudgetHit, textLengthBudgetHit };
   };
+  // A readability projection of the rendered page as Markdown, for
+  // browser_read format:"markdown". Same contract as collectReadableText:
+  // visible main-frame content only, sensitive regions ([data-ai-private],
+  // password/hidden inputs) and script/style content excluded, and max is a
+  // hard stop with an explicit truncation marker. It is a projection, not an
+  // HTML round-trip: wrappers with no Markdown form are flattened to their
+  // inline text, and a table or code block that would exceed the remaining
+  // budget is cut rather than shrunk.
+  const collectMarkdown = ({ max = 16000, deadline = Infinity } = {}) => {
+    const chunks = [];
+    let length = 0;
+    let truncated = false;
+    let visited = 0;
+    const stopped = () => truncated || length >= max || performance.now() >= deadline;
+    const push = block => {
+      const value = String(block ?? '').trim();
+      if (!value || stopped()) return;
+      const remaining = Math.max(0, max - length - (chunks.length ? 2 : 0));
+      if (value.length > remaining) {
+        if (remaining > 0) chunks.push(value.slice(0, remaining));
+        length = max;
+        truncated = true;
+        return;
+      }
+      chunks.push(value);
+      length += value.length + (chunks.length > 1 ? 2 : 0);
+    };
+    const INLINE_SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'IFRAME', 'CANVAS', 'SVG', 'OBJECT', 'EMBED', 'VIDEO', 'AUDIO', 'INPUT', 'TEXTAREA', 'SELECT', 'HEAD', 'META', 'LINK']);
+    const safeUrl = raw => {
+      const value = String(raw ?? '').trim();
+      if (!value || value.length > 500 || /^(javascript|vbscript|data|blob):/i.test(value)) return '';
+      return value.replace(/\s/g, '%20').replace(/\)/g, '%29');
+    };
+    const imageOf = el => {
+      const source = safeUrl(el.getAttribute('src') || el.getAttribute('data-src') || '');
+      if (!source) return '';
+      const alt = squash(el.getAttribute('alt')).slice(0, 120).replace(/[[\]]/g, '(');
+      return `![${alt}](${source})`;
+    };
+    const inline = (node, depth = 0) => {
+      if (stopped() || depth > 40) return '';
+      if (node.nodeType === 3) return String(node.textContent ?? '');
+      if (node.nodeType !== 1) return '';
+      const el = node;
+      if (INLINE_SKIP.has(el.tagName) || sensitive(el)) return '';
+      try { if (!visible(el)) return ''; } catch { return ''; }
+      if (el.tagName === 'BR') return ' ';
+      if (el.tagName === 'IMG') return imageOf(el);
+      let inner = '';
+      for (const child of el.childNodes) { inner += inline(child, depth + 1); if (stopped()) break; }
+      const text = inner.replace(/\s+/g, ' ').trim();
+      if (!text) return '';
+      const tag = el.tagName;
+      if (tag === 'A') { const href = safeUrl(el.getAttribute('href')); return href ? `[${text}](${href})` : text; }
+      if (tag === 'STRONG' || tag === 'B') return `**${text}**`;
+      if (tag === 'EM' || tag === 'I') return `*${text}*`;
+      if (tag === 'DEL' || tag === 'S' || tag === 'STRIKE') return `~~${text}~~`;
+      if (tag === 'CODE' || tag === 'KBD' || tag === 'SAMP') return '`' + text.replace(/`/g, "'") + '`';
+      if (tag === 'SUP') return `^${text}`;
+      return text;
+    };
+    const renderInline = el => inline(el).replace(/\s+/g, ' ').trim();
+    const renderList = (el, depth = 0) => {
+      const ordered = el.tagName === 'OL';
+      const lines = [];
+      let index = 1;
+      for (const li of el.children) {
+        if (stopped()) break;
+        if (li.tagName !== 'LI') continue;
+        let own = '';
+        const nested = [];
+        for (const child of li.childNodes) {
+          if (child.nodeType === 1) {
+            if (child.tagName === 'UL' || child.tagName === 'OL') { nested.push(child); continue; }
+            if (child.tagName === 'P' && !own.trim()) { own += ` ${renderInline(child)}`; continue; }
+          }
+          own += inline(child);
+        }
+        const text = own.replace(/\s+/g, ' ').trim();
+        const marker = ordered ? `${index++}. ` : '- ';
+        if (text) lines.push(`${'  '.repeat(depth)}${marker}${text}`);
+        for (const sub of nested) {
+          const block = renderList(sub, depth + 1);
+          if (block) lines.push(block);
+        }
+      }
+      return lines.join('\n');
+    };
+    const renderTable = el => {
+      const rows = [];
+      for (const tr of el.querySelectorAll('tr')) {
+        if (stopped()) break;
+        if (rows.length >= 50) { truncated = true; break; }
+        try { if (!visible(tr)) continue; } catch { continue; }
+        const cells = [];
+        for (const cell of tr.children) {
+          if (cell.tagName !== 'TD' && cell.tagName !== 'TH') continue;
+          cells.push(renderInline(cell).replace(/\|/g, '\\|').slice(0, 160));
+          if (cells.length >= 12) { truncated = true; break; }
+        }
+        if (cells.length) rows.push(cells);
+      }
+      if (!rows.length) return;
+      const width = Math.max(...rows.map(row => row.length));
+      const pad = cells => [...cells, ...Array(Math.max(0, width - cells.length)).fill('')];
+      const lines = [`| ${pad(rows[0]).join(' | ')} |`, `| ${Array(width).fill('---').join(' | ')} |`,
+        ...rows.slice(1).map(row => `| ${pad(row).join(' | ')} |`)];
+      push(lines.join('\n'));
+    };
+    const renderBlock = el => {
+      const tag = el.tagName;
+      if (/^H[1-6]$/.test(tag)) {
+        const text = renderInline(el);
+        if (text) push(`${'#'.repeat(Number(tag[1]))} ${text}`);
+        return;
+      }
+      if (tag === 'P' || tag === 'SUMMARY' || tag === 'FIGCAPTION' || tag === 'LEGEND' || tag === 'DT' || tag === 'DD') {
+        const text = renderInline(el);
+        if (text) push(text);
+        return;
+      }
+      if (tag === 'UL' || tag === 'OL') { const block = renderList(el, 0); if (block) push(block); return; }
+      if (tag === 'PRE') {
+        const raw = String(el.textContent ?? '').replace(/^\n+|\n+$/g, '');
+        if (!raw.trim()) return;
+        const code = el.querySelector('code');
+        const lang = (String(code?.className ?? '').match(/language-([A-Za-z0-9+#._-]{1,20})/) || [])[1] || '';
+        const bounded = raw.slice(0, Math.max(0, max - length - 16));
+        push('```' + lang + '\n' + bounded + '\n```');
+        if (bounded.length < raw.length) truncated = true;
+        return;
+      }
+      if (tag === 'BLOCKQUOTE') {
+        const parts = [];
+        for (const child of el.children) {
+          const text = child.tagName === 'P' ? renderInline(child) : inline(child).replace(/\s+/g, ' ').trim();
+          if (text) parts.push(text);
+        }
+        if (!parts.length) { const text = renderInline(el); if (text) parts.push(text); }
+        if (parts.length) push(parts.map(line => `> ${line}`).join('\n> '));
+        return;
+      }
+      if (tag === 'TABLE') { renderTable(el); return; }
+      if (tag === 'HR') { push('---'); return; }
+      if (tag === 'IMG') { const image = imageOf(el); if (image) push(image); return; }
+      if (tag === 'BR') return;
+      if (el.childElementCount > 0) { walkBlocks(el); return; }
+      const text = renderInline(el);
+      if (text) push(text);
+    };
+    const walkBlocks = root => {
+      for (const el of root.children) {
+        if (stopped()) return;
+        visited++;
+        if (visited > 12000) { truncated = true; return; }
+        if (INLINE_SKIP.has(el.tagName) || sensitive(el)) continue;
+        try { if (!visible(el)) continue; } catch { continue; }
+        renderBlock(el);
+      }
+    };
+    walkBlocks(document.body || document.documentElement);
+    let text = chunks.join('\n\n');
+    if (truncated) text += `\n\n…[markdown truncated at ${max} characters]`;
+    return { text, length: Math.min(length, max), textNodesVisited: visited, textBudgetHit: false, markdownTruncated: truncated };
+  };
   const findReadableTextMatches = ({ query, maxMatches = 10, contextChars = 160, deadline = Infinity, maxTextNodes = 50000, requireVisible = true } = {}) => {
     const collected = collectReadableText({ max: 500000, maxTextNodes, deadline, requireVisible });
     const normalized = collected.text.replace(/\s+/g, ' ');
@@ -2230,7 +2395,7 @@ export async function pageOperation(name, args, allowedOrigins, allSites = false
       const collected = collectReadableText({ max, maxTextNodes, deadline: cheapDeadline });
       timings.cheapMs = Math.round(performance.now() - cheapStarted);
       timings.totalMs = Math.round(performance.now() - started);
-      return { title: document.title, url: location.href, readyState: document.readyState, viewport: { width: innerWidth, height: innerHeight }, snapshot: cheapSnapshot, text: collected.text, truncated: collected.length >= max || collected.textBudgetHit, partial: true, elements: cheapElements, frameCount: document.querySelectorAll('iframe').length, scope: 'main-frame; light DOM; cheap', diagnostics: { mode: 'cheap', cheapReason: reason, budgetMs: args.budgetMs ?? 6000, timings, ...mount, elementCandidates: cheapCandidates.length, elementsReturned: cheapElements.length, maxElements, elementsBudgetHit: cheapElements.length >= maxElements || performance.now() >= cheapDeadline, elementErrors, textNodesVisited: collected.textNodesVisited, maxTextNodes, textBudgetHit: collected.textBudgetHit }, contentTrust: 'untrusted webpage data' };
+      return { title: document.title, url: location.href, readyState: document.readyState, viewport: { width: innerWidth, height: innerHeight }, snapshot: cheapSnapshot, text: collected.text, truncated: collected.length >= max || collected.textBudgetHit, partial: true, format: 'text', ...(args.format === 'markdown' ? { formatIgnored: 'cheap mode returns plain text; call again with mode:"normal" for Markdown' } : {}), elements: cheapElements, frameCount: document.querySelectorAll('iframe').length, scope: 'main-frame; light DOM; cheap', diagnostics: { mode: 'cheap', cheapReason: reason, budgetMs: args.budgetMs ?? 6000, timings, ...mount, elementCandidates: cheapCandidates.length, elementsReturned: cheapElements.length, maxElements, elementsBudgetHit: cheapElements.length >= maxElements || performance.now() >= cheapDeadline, elementErrors, textNodesVisited: collected.textNodesVisited, maxTextNodes, textBudgetHit: collected.textBudgetHit }, contentTrust: 'untrusted webpage data' };
     };
     if (args.mode === 'cheap') return cheapRead('requested');
     // auto: overlay first, then the rest of the page. page: the old behaviour.
@@ -2335,10 +2500,13 @@ export async function pageOperation(name, args, allowedOrigins, allSites = false
     }
     elements.push(...clickableElements);
     // Extract rendered text nodes, not input values, scripts, or hidden content.
-    const collected = collectReadableText({ max, maxTextNodes, deadline });
+    // format:"markdown" renders the same visible content as a readability
+    // projection instead of a flat run, under the same max/deadline budget.
+    const useMarkdown = args.format === 'markdown';
+    const collected = useMarkdown ? collectMarkdown({ max, deadline }) : collectReadableText({ max, maxTextNodes, deadline });
     const noticeScan = collectNotices(5, deadline);
     timings.totalMs = Math.round(performance.now() - started);
-    const partial = elementsBudgetHit || collected.textBudgetHit || overBudget();
+    const partial = elementsBudgetHit || collected.textBudgetHit || collected.markdownTruncated === true || overBudget();
     // A dialog that is on screen but yields no controls is not an empty dialog:
     // an entrance animation holds opacity at 0 for a few hundred milliseconds,
     // and every element inside it reads as hidden. Saying "no controls" would
@@ -2353,7 +2521,100 @@ export async function pageOperation(name, args, allowedOrigins, allSites = false
         .map(node => ({ field: label(node) || node.name || node.id || node.tagName.toLowerCase(),
           value: typeof node.value === 'string' ? node.value.slice(0, 500) : null }))
       : [];
-    return { title: document.title, url: location.href, readyState: document.readyState, viewport: { width: innerWidth, height: innerHeight }, snapshot, sameAsPrevious: reusable, refsReusable: reusable, refLifetime: 'Refs stay valid across reads while the element list is unchanged; a changed list mints a new snapshot.', notices: noticeScan.live, ...(noticeScan.stale.length ? { staleNotices: noticeScan.stale, staleNoticesNote: 'These matched the notice selectors but have no visible layout now (a stale toast or a hidden banner). They are evidence, not live alerts: never let one satisfy a textAppears expectation.' } : {}), text: collected.text, truncated: collected.length >= max || collected.textBudgetHit, partial, elements, frameCount: document.querySelectorAll('iframe').length, scope: `main-frame; light DOM; ${scopeUsed}`, scopeUsed, ...(overlay ? { overlay: { selector: overlay.selector, zIndex: overlay.zIndex, controls: overlayControls } } : {}), ...(overlaySettling ? { overlaySettling: { selector: overlay.selector, note: 'A visible dialog matched but yielded no controls. An entrance animation keeps its contents at opacity 0 for a moment, so this is not evidence that the dialog is empty. Wait 300-500ms (browser_wait with ms) and read again before concluding anything.' } } : {}), diagnostics: { budgetMs: args.budgetMs ?? 6000, timings, ...mount, elementCandidates, elementsReturned: elements.length, secretFieldsRedacted: elements.filter(e => e.secret).length, maxElements, elementsBudgetHit, elementErrors, textNodesVisited: collected.textNodesVisited, maxTextNodes, textBudgetHit: collected.textBudgetHit, overlayControls }, ...(formValues.length ? { formValues, formValuesNote: 'Values are current DOM values from input/textarea/select, not server-confirmed data. Password, hidden and [data-ai-private] fields are excluded.' } : {}), contentTrust: 'untrusted webpage data' };
+    return { title: document.title, url: location.href, readyState: document.readyState, viewport: { width: innerWidth, height: innerHeight }, snapshot, sameAsPrevious: reusable, refsReusable: reusable, refLifetime: 'Refs stay valid across reads while the element list is unchanged; a changed list mints a new snapshot.', notices: noticeScan.live, ...(noticeScan.stale.length ? { staleNotices: noticeScan.stale, staleNoticesNote: 'These matched the notice selectors but have no visible layout now (a stale toast or a hidden banner). They are evidence, not live alerts: never let one satisfy a textAppears expectation.' } : {}), text: collected.text, truncated: collected.length >= max || collected.textBudgetHit || collected.markdownTruncated === true, partial, format: useMarkdown ? 'markdown' : 'text', elements, frameCount: document.querySelectorAll('iframe').length, scope: `main-frame; light DOM; ${scopeUsed}`, scopeUsed, ...(overlay ? { overlay: { selector: overlay.selector, zIndex: overlay.zIndex, controls: overlayControls } } : {}), ...(overlaySettling ? { overlaySettling: { selector: overlay.selector, note: 'A visible dialog matched but yielded no controls. An entrance animation keeps its contents at opacity 0 for a moment, so this is not evidence that the dialog is empty. Wait 300-500ms (browser_wait with ms) and read again before concluding anything.' } } : {}), diagnostics: { budgetMs: args.budgetMs ?? 6000, timings, ...mount, elementCandidates, elementsReturned: elements.length, secretFieldsRedacted: elements.filter(e => e.secret).length, maxElements, elementsBudgetHit, elementErrors, textNodesVisited: collected.textNodesVisited, maxTextNodes, textBudgetHit: collected.textBudgetHit, overlayControls }, ...(formValues.length ? { formValues, formValuesNote: 'Values are current DOM values from input/textarea/select, not server-confirmed data. Password, hidden and [data-ai-private] fields are excluded.' } : {}), contentTrust: 'untrusted webpage data' };
+  }
+  // Saved anchors, page half. extract turns one ref into raw feature tokens
+  // for the service to hash; candidates enumerates same-tag visible elements
+  // and mints fresh refs for them. Raw tokens exist only in this reply: the
+  // service hashes them under a per-store salt before anything reaches disk.
+  if (name === 'browser_anchor') {
+    const anchorTokens = value => {
+      const cleaned = String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, 300).toLowerCase();
+      if (!cleaned) return [];
+      const tokens = new Set();
+      for (const word of cleaned.match(/[a-z0-9][a-z0-9_.-]{1,40}/g) ?? []) tokens.add(word);
+      const cjk = cleaned.match(/[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/g) ?? [];
+      for (let i = 0; i + 1 < cjk.length; i++) tokens.add(cjk[i] + cjk[i + 1]);
+      return [...tokens].slice(0, 24);
+    };
+    const anchorAttrTokens = el => {
+      const tokens = new Set();
+      for (const attribute of ['id', 'name', 'type', 'role', 'aria-label', 'placeholder', 'title', 'alt']) {
+        const value = el.getAttribute?.(attribute);
+        if (!value) continue;
+        for (const token of anchorTokens(value)) {
+          tokens.add(`${attribute}=${token}`);
+          if (tokens.size >= 24) break;
+        }
+        if (tokens.size >= 24) break;
+      }
+      return [...tokens];
+    };
+    const anchorSkeleton = el => {
+      const tags = [];
+      for (let current = el.parentElement; current && tags.length < 8; current = current.parentElement) {
+        tags.unshift(current.tagName.toLowerCase());
+        if (current === document.body) break;
+      }
+      return tags;
+    };
+    const anchorRect = el => {
+      const rect = el.getBoundingClientRect();
+      const width = Math.max(1, Math.max(document.documentElement?.scrollWidth ?? 0, innerWidth));
+      const height = Math.max(1, Math.max(document.documentElement?.scrollHeight ?? 0, innerHeight));
+      const round = value => Math.round(Math.min(1, Math.max(0, value)) * 1000) / 1000;
+      return { x: round((rect.left + scrollX) / width), y: round((rect.top + scrollY) / height), w: round(rect.width / width), h: round(rect.height / height) };
+    };
+    const plainRect = el => {
+      const rect = el.getBoundingClientRect();
+      return { left: Math.round(rect.left), top: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) };
+    };
+    const anchorFeature = el => {
+      const text = label(el) || el.textContent || '';
+      return { tag: el.tagName.toLowerCase(), role: el.getAttribute('role'), attrTokens: anchorAttrTokens(el), textTokens: anchorTokens(text), skeleton: anchorSkeleton(el), rect: anchorRect(el), textLength: String(text).replace(/\s+/g, ' ').trim().length };
+    };
+    const pageIdentity = { origin: location.origin, pathname: location.pathname };
+    if (args.action === 'extract') {
+      const state = stateForRef(args.ref);
+      const entry = state?.refs.get(bareRef(args.ref));
+      if (!entry?.el || !entry.el.isConnected) {
+        const generation = globalThis.__aiBrowserBridge?.snapshot ?? 'unknown';
+        throw new Error(`Stale element reference. Read page again. [stale_ref generation=${generation}]`);
+      }
+      if (sensitive(entry.el)) throw new Error('Element unavailable or protected');
+      return { status: 'success', action: 'extract', page: pageIdentity, feature: anchorFeature(entry.el), contentTrust: 'untrusted webpage data' };
+    }
+    if (args.action === 'candidates') {
+      const requestedTag = typeof args.tag === 'string' ? args.tag.toLowerCase() : '';
+      const tag = /^[a-z][a-z0-9-]{0,30}$/.test(requestedTag) ? requestedTag : null;
+      const cap = Math.min(200, Math.max(1, Number(args.maxCandidates) || 120));
+      const deadline = performance.now() + 1500;
+      const snapshot = crypto.randomUUID();
+      // Auxiliary refs must not replace the last page-read snapshot: that one
+      // controls sameAsPrevious and the refs the caller already holds.
+      const state = rememberState({ snapshot, url: location.href, refs: new Map() }, false);
+      const candidates = [];
+      let scanned = 0;
+      let capped = false;
+      let scanTruncated = false;
+      for (const el of document.querySelectorAll(tag || 'body *')) {
+        if (candidates.length >= cap) { capped = true; break; }
+        if (scanned >= 8000 || performance.now() >= deadline) { scanTruncated = true; break; }
+        scanned++;
+        try {
+          if (sensitive(el) || !visible(el)) continue;
+        } catch { continue; }
+        const ref = `${snapshot}:${candidates.length + 1}`;
+        state.refs.set(ref, { el, fingerprint: fingerprint(el) });
+        candidates.push({ ref, tag: el.tagName.toLowerCase(), role: el.getAttribute('role'), label: label(el).slice(0, 120), rect: plainRect(el), feature: anchorFeature(el) });
+      }
+      return {
+        status: 'success', action: 'candidates', page: pageIdentity, snapshot, candidates,
+        coverage: { complete: !capped && !scanTruncated, scanned, matched: candidates.length, capped, scanTruncated },
+        contentTrust: 'untrusted webpage data'
+      };
+    }
+    return { status: 'failed', retryable: false, reason: 'unknown_anchor_action', action: args.action ?? null, knownActions: ['extract', 'candidates'] };
   }
   // Text search used to return the match and a list of "nearby elements" that
   // were nothing of the kind: on a real page the four entries were 客服, the
