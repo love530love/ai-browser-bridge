@@ -133,3 +133,45 @@ test('a hidden-tab eval timeout names timer throttling instead of blaming the pa
   assert.match(worker, /visibilityState: 'hidden'/);
   assert.match(worker, /hidden documents throttle timers/);
 });
+
+// 0.54.0: yidun / iframe / trusted-pointer upgrades. Source-level assertions
+// are the right tool here because page.js is serialised into the page and the
+// worker orchestration lives behind a websocket command dispatch.
+test('0.54.0 slider whitelist covers yidun modal and jigsaw mounts', () => {
+  assert.match(page, /\.yidun_modal/);
+  assert.match(page, /\.yidun_jigsaw/);
+  assert.match(page, /\.yidun_slider/);
+  assert.match(page, /\[class\*="yidun"\] img/);
+  // The old popup selector must stay — it is a different yidun layer.
+  assert.match(page, /\.yidun_popup,\.yidun_modal/);
+});
+
+test('0.54.0 slider tools accept an optional frame and the worker routes every step', () => {
+  for (const name of ['browser_slider_probe', 'browser_slider_solve_verified']) {
+    const tool = TOOLS.find(entry => entry.name === name);
+    assert.ok(tool, `${name} must be registered`);
+    assert.equal(tool.inputSchema.properties.frame.type, 'integer', `${name} must expose frame`);
+    assert.ok(!tool.inputSchema.required.includes('frame'), `${name} frame must be optional`);
+  }
+  assert.match(worker, /const frameArg = Number\.isInteger\(args\.frame\) \? \{ frame: args\.frame \} : \{\};/);
+  const solveBody = worker.slice(worker.indexOf("if (name === 'browser_slider_solve_verified')"), worker.indexOf('// ---- CAPTCHA orchestration'));
+  for (const op of ['browser_slider_probe', 'browser_slider_refresh', 'browser_slider_solve', 'browser_slider_status']) {
+    assert.match(solveBody, new RegExp(`page\\('${op}', \\{ \\.\\.\\.frameArg`), `${op} must receive the frame`);
+  }
+  // browser_synthetic_swipe receives frameArg inside the default branch.
+  assert.match(solveBody, /page\('browser_synthetic_swipe', \{[\s\S]*?\.\.\.frameArg/);
+});
+
+test('0.54.0 pointerMode:cdp dispatches a trusted drag through the guarded path', () => {
+  const tool = TOOLS.find(entry => entry.name === 'browser_slider_solve_verified');
+  assert.deepEqual(tool.inputSchema.properties.pointerMode.enum, ['synthetic', 'cdp']);
+  assert.ok(!tool.inputSchema.required.includes('pointerMode'), 'pointerMode must be opt-in');
+  assert.match(worker, /args\.pointerMode === 'cdp'/);
+  assert.match(worker, /pointer\(send, \{[\s\S]*?action: 'drag'/);
+  assert.match(worker, /mode: 'cdp',\s*trusted: true/);
+  // Failure must stay non-retryable and hand off to observation.
+  assert.match(worker, /reason: 'cdp_pointer_unavailable'/);
+  assert.match(worker, /drag\.reason = 'cdp_pointer_not_completed'/);
+  // The default must remain the hidden-tab-safe synchronous tick.
+  assert.match(worker, /else \{[\s\S]*?drag = await page\('browser_synthetic_swipe'/);
+});

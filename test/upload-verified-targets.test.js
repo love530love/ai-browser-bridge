@@ -1,0 +1,108 @@
+// 0.54.0 regression: browser_upload_verified advertised ref/selector/inputIndex
+// in its schema, but the unconditional ref gate in page.js turned every
+// ref-less target into `stale_ref generation=unknown`. This suite runs the real
+// serialised pageOperation in a vm with a hidden file input — the exact shape
+// that used to be unreachable — and proves both ref-less target modes dispatch
+// once and pass through the same verification wrapper as the ref path.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import { randomUUID } from 'node:crypto';
+import { pageOperation } from '../extension/page.js';
+
+const bytes = Buffer.from('resume-bytes');
+const payload = {
+  data: bytes.toString('base64'), size: bytes.length,
+  fileName: 'resume.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  mimeSource: 'extension', sha256: 'a'.repeat(64), uploadMaxBytes: 16 * 1024 * 1024
+};
+
+function fixture() {
+  const makeInput = () => ({
+    tagName: 'INPUT', type: 'file', disabled: false, isConnected: true,
+    files: null, value: '',
+    getAttribute: () => null,
+    matches: () => false,
+    closest: () => null,
+    getClientRects: () => [],
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0 }),
+    dispatchEvent() { return true; }
+  });
+  // display:none antd-style input: empty getClientRects(), so no ref can be
+  // handed out and the visible() guard would reject it on the ref path.
+  const input = makeInput();
+  const second = makeInput();
+  const bySelector = new Map([['#resume-upload', [input]], ['.ambiguous', [input, second]]]);
+  const document = {
+    querySelectorAll: sel => {
+      if (sel === 'input[type=file]') return [input];
+      return bySelector.get(sel) ?? [];
+    },
+    addEventListener() {}, removeEventListener() {},
+    get visibilityState() { return 'visible'; }, hasFocus: () => true,
+    body: {}, documentElement: {}
+  };
+  class HtmlInputFake {}
+  Object.defineProperty(HtmlInputFake, Symbol.hasInstance, { value: node => node?.tagName === 'INPUT' });
+  const context = vm.createContext({
+    location: { href: 'https://jobs.example.test/apply', protocol: 'https:', origin: 'https://jobs.example.test' },
+    innerWidth: 1200, innerHeight: 800, scrollX: 0, scrollY: 0,
+    document, crypto: { randomUUID }, Map, Set, Date, Math, JSON,
+    HTMLInputElement: HtmlInputFake, HTMLAnchorElement: class {}, HTMLButtonElement: class {},
+    HTMLTextAreaElement: class {}, HTMLSelectElement: class {},
+    Event: class Event { constructor(type, opts) { this.type = type; this.bubbles = !!opts?.bubbles; } },
+    MutationObserver: class MutationObserver { observe() {} disconnect() {} takeRecords() { return []; } },
+    DataTransfer: class DataTransfer {
+      constructor() { this.files = null; const owner = this; this.items = { add(file) { owner.files = { 0: file, length: 1 }; } }; }
+    },
+    File: class File { constructor(parts, name, opts) { this.name = name; this.size = parts[0].length; this.type = opts?.type; } },
+    atob: s => Buffer.from(s, 'base64').toString('binary'),
+    getComputedStyle: () => ({ visibility: 'visible', display: 'block' }),
+    performance: { now: () => Date.now() }, setTimeout, clearTimeout
+  });
+  const run = vm.runInContext(`(${pageOperation.toString()})`, context);
+  return { run, input, document };
+}
+
+const expect = { fileNameAppears: 'resume.docx' };
+
+test('browser_upload_verified resolves a hidden file input by selector and verifies', async () => {
+  const { run, input } = fixture();
+  const result = await run('browser_upload_verified', { ...payload, selector: '#resume-upload', expect }, [], true);
+  assert.equal(result.__aibError, undefined, JSON.stringify(result));
+  assert.equal(result.selected.selected, true, JSON.stringify(result));
+  assert.equal(result.selected.targetSource, 'selector');
+  assert.equal(result.selected.fileName, 'resume.docx');
+  assert.ok(result.verification, 'a verified write must carry an independent observation');
+  assert.ok(['success', 'uncertain', 'failed'].includes(result.status), JSON.stringify(result));
+  assert.equal(input.files.length, 1);
+});
+
+test('browser_upload_verified resolves a hidden file input by inputIndex and verifies', async () => {
+  const { run, input } = fixture();
+  const result = await run('browser_upload_verified', { ...payload, inputIndex: 0, expect }, [], true);
+  assert.equal(result.__aibError, undefined, JSON.stringify(result));
+  assert.equal(result.selected.selected, true, JSON.stringify(result));
+  assert.equal(result.selected.targetSource, 'inputIndex');
+  assert.equal(result.selected.fileName, 'resume.docx');
+  assert.ok(result.verification, 'a verified write must carry an independent observation');
+  assert.equal(input.files.length, 1);
+});
+
+test('an ambiguous selector is refused rather than guessed, even for verified', async () => {
+  const { run } = fixture();
+  const result = await run('browser_upload_verified', { ...payload, selector: '.ambiguous', expect }, [], true);
+  assert.match(result.__aibError || '', /matched 2 file inputs; expected exactly one/, JSON.stringify(result));
+});
+
+test('a bad inputIndex is refused instead of silently choosing another input', async () => {
+  const { run } = fixture();
+  const result = await run('browser_upload_verified', { ...payload, inputIndex: 9, expect }, [], true);
+  assert.match(result.__aibError || '', /No file input at index 9/, JSON.stringify(result));
+});
+
+test('the ref gate still rejects a stale ref (regression guard for the original path)', async () => {
+  const { run } = fixture();
+  const result = await run('browser_upload_verified', { ...payload, ref: 'nope:0', expect }, [], true);
+  assert.match(result.__aibError || '', /stale_ref/);
+});

@@ -4,7 +4,9 @@
 
 **Agent 操作契约**：新 MCP 连接的初始化说明自动包含 [操作 Skill](skills/ai-browser-bridge/SKILL.md)，也可通过 MCP 资源 `bridge://skills/ai-browser-bridge` 读取同一份内容。已有客户端需要重新连接。初始化会传递说明，但客户端是否展示、模型是否遵守取决于客户端；这不代替服务端租约、权限和动作验证。无需重新加载 Chrome 扩展。
 
-一个可自行修改、运行的 Chrome Manifest V3 扩展，将网页提供给支持 MCP、HTTP 或命令行的 AI。当前源码版本 **0.53.0**，默认允许所有 HTTP / HTTPS 网站，也可切换为指定网站列表。
+一个可自行修改、运行的 Chrome Manifest V3 扩展，将网页提供给支持 MCP、HTTP 或命令行的 AI。当前源码版本 **0.54.0**，默认允许所有 HTTP / HTTPS 网站，也可切换为指定网站列表。
+
+0.54.0 修掉两处操纵故障：`browser_upload_verified` 此前只在 ref 定位下可达，传 selector 或 `inputIndex` 会在页面侧无条件 ref 门报 `stale_ref generation=unknown`（schema 明明承诺三种定位都支持）——现在隐藏 `input[type=file]` 的 selector/inputIndex 上传也能走完整的 verified 派发 + 独立观察，歧义与越界仍拒绝。滑块侧把易盾 `.yidun_modal` / `.yidun_jigsaw` 纳入检测白名单，`browser_slider_probe` 与 `browser_slider_solve_verified` 新增可选 `frame` 把探测/刷新/求解/拖拽/判卷每一步路由到挑战所在的 iframe；`browser_slider_solve_verified` 新增 `pointerMode:"cdp"` 可对站点拒绝的 `trusted:false` 合成事件改用 `Input.dispatchMouseEvent` 真指针兜底（默认合成模式不变，隐藏标签仍可用）。工具数仍 152。**边界要说清**：canvas 背景、跨域图、站点自有行为判卷仍可能拒绝验证，桥只如实报告 `unsupported`/`uncertain`，不盲试、不接第三方打码；见 [CHANGELOG](CHANGELOG.md) 0.54.0 段。
 
 0.53.0 借鉴 Scrapling 的「自适应选择器」思想但不引入其依赖：网页改版、选择器失效后，元素不再只能靠重新观察找回。新增 `browser_anchor_write`（在已核实的 ref 上保存锚点）与 `browser_anchor`（locate/list；locate 重扫页面并按属性/文本哈希 Jaccard、祖先骨架后缀与归一化几何四路打分排序），锚点走**隐私 P 档**：页面侧只提取 token，服务侧用本地随机 salt + HMAC-SHA256 存 16 位哈希，明文属性值/文本/URL 不落盘（`.local/anchors.json`，0600 原子写）；状态按字面读——`found` 需阈值 0.6 且领先 0.1，`ambiguous` 须显式选择，`partial` 表示扫描被截断，`not_found` 只在 `coverage.complete` 时成立，跨 origin+path 回 `page_mismatch`。`browser_read` 增加 `format:"markdown"`：把可见页面投影为 GFM（标题/列表/链接/表格/围栏代码/引用/图片），预算与文本模式相同，回执带 `format` 字段与截断标记，cheap 模式忽略并回 `formatIgnored`。工具数 152；全量测试 1160/1160。发版已同步：服务 0.53.0（pid 86204，buildId `7bcb8d6a…`）、两个扩展宿主均为 0.53.0（自载未抢前台）、插件 0.53.0（stdio 探针 152 工具）、`status` 零陈旧/零版本偏移、`heartbeat` clean（部署证据见 [CHANGELOG](CHANGELOG.md)）。
 
@@ -120,7 +122,7 @@ AI Browser Bridge 是一个本机优先的浏览器操控编排层，服务与�
 - 版本号必须同时更新 `package.json`、`package-lock.json` 的两个版本字段、`extension/manifest.json` 和 `CHANGELOG.md`；插件 Skill 副本与 ZIP 也要同步，再创建同名 Git tag 与 GitHub Release。
 - Release 必须包含变更、验证结果、升级步骤和已知限制；只有“已实现并有测试或实测证据”的能力才可列入已完成清单。
 
-### 当前版本升级指南（0.53.0）
+### 当前版本升级指南（0.54.0）
 
 > **只 `git pull` 不等于升级完成。** 磁盘代码、运行中的服务进程、Chrome 里加载的扩展、`.local/config.json` 的新字段是四层独立状态；只更新第一层会出现「面板已连接、体检却跑在旧代码上」的假健康状态。
 
@@ -364,7 +366,7 @@ Chrome 面板应显示「已连接」、角标 `ON`。若 30 秒内未恢复，�
 }
 ```
 
-MCP 入口不会启动云模型。客户端自己决定下一步调用哪个工具。`tools/list` 暴露 152 个工具（0.53.0），首批是 24 个核心工具，随后是其余全部工具；`browser_tool_search` 可在浏览器断开时检索全目录，`browser_screenshot` 返回 MCP 图片内容。
+MCP 入口不会启动云模型。客户端自己决定下一步调用哪个工具。`tools/list` 暴露 152 个工具（0.54.0），首批是 24 个核心工具，随后是其余全部工具；`browser_tool_search` 可在浏览器断开时检索全目录，`browser_screenshot` 返回 MCP 图片内容。
 
 ### Qoder 插件与全局连接器
 

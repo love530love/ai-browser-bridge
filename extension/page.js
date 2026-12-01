@@ -3332,7 +3332,13 @@ export async function pageOperation(name, args, allowedOrigins, allSites = false
   // can ever be handed out. Resolve the target exactly (one selector match, or
   // one DOM index) and run the SAME DataTransfer path as the ref-based upload.
   // Ambiguity is refused rather than guessed.
-  if (name === 'browser_upload' && !args.ref && (args.selector || Number.isInteger(args.inputIndex))) {
+  // 0.54.0: browser_upload_verified advertised ref/selector/inputIndex in its
+  // schema but only the ref path was reachable — the unconditional ref gate
+  // below turned selector/inputIndex into `stale_ref generation=unknown`, and
+  // the verified wrapper sat behind that gate. Resolve ref-less targets here
+  // (before the gate) and apply the same verification wrapper as the ref path,
+  // so a verified write still dispatches once and independently observes.
+  if ((name === 'browser_upload' || name === 'browser_upload_verified') && !args.ref && (args.selector || Number.isInteger(args.inputIndex))) {
     let el = null;
     let targetSource = '';
     if (args.selector) {
@@ -3347,6 +3353,13 @@ export async function pageOperation(name, args, allowedOrigins, allSites = false
       el = all[args.inputIndex];
       if (!el) throw new Error(`No file input at index ${args.inputIndex} (found ${all.length})`);
       targetSource = 'inputIndex';
+    }
+    if (name === 'browser_upload_verified') {
+      const changeBaseline = changeSnapshot();
+      const targetBaseline = targetBaselineFor(args.expect || {});
+      const selected = applyUpload(el, args, targetSource);
+      const result = await verify(args.expect || {}, args.timeoutMs ?? 3000, { fileName: selected.fileName, changeBaseline, targetBaseline });
+      return { selected, verification: result, status: result.status };
     }
     return applyUpload(el, args, targetSource);
   }
@@ -3386,9 +3399,14 @@ export async function pageOperation(name, args, allowedOrigins, allSites = false
   // These operations make the same work observable evidence: probe the widget,
   // refresh a stale challenge, solve the offset locally from the two images,
   // then judge the outcome instead of assuming the drag worked.
-  const SLIDER_ROOT_SELECTORS = '.verify-wrap,[class*="verify-wrap"],[class*="slide-verify"],[class*="slider-verify"],[class*="verify-slider"],[class*="verifybox"],[class*="verify-box"],.yidun_popup,.geetest_panel,[class*="captcha-container"],[class*="captcha_container"]';
-  const SLIDER_PIECE_SELECTORS = '.verify-move-block,[class*="move-block"],[class*="slider-btn"],[class*="slide-btn"],[class*="slider-button"],.geetest_slider_button,[class*="slider-move"],[class*="slide-block"],[class*="puzzle-piece"]';
-  const SLIDER_BG_SELECTORS = 'img.verify-img-panel,.verify-img-panel,[class*="verify-img"],[class*="verify-bg"],img[class*="verify"],.geetest_canvas_bg,canvas[class*="verify"]';
+  // 0.54.0: yidun's modal mount is `.yidun_modal` (the older `.yidun_popup`
+  // is a different layer), and its jigsaw uses `.yidun_slider` / `.yidun_jigsaw`
+  // with `canvas.yidun_canvas` backgrounds. Adding them here is a detection
+  // improvement only — a canvas background still returns an honest
+  // unsupported result, and a solved offset is still site-judged.
+  const SLIDER_ROOT_SELECTORS = '.verify-wrap,[class*="verify-wrap"],[class*="slide-verify"],[class*="slider-verify"],[class*="verify-slider"],[class*="verifybox"],[class*="verify-box"],.yidun_popup,.yidun_modal,.yidun_jigsaw,.geetest_panel,[class*="captcha-container"],[class*="captcha_container"]';
+  const SLIDER_PIECE_SELECTORS = '.verify-move-block,[class*="move-block"],[class*="slider-btn"],[class*="slide-btn"],[class*="slider-button"],.geetest_slider_button,[class*="slider-move"],[class*="slide-block"],[class*="puzzle-piece"],.yidun_slider,[class*="yidun_slider"],[class*="yidun-handler"]';
+  const SLIDER_BG_SELECTORS = 'img.verify-img-panel,.verify-img-panel,[class*="verify-img"],[class*="verify-bg"],img[class*="verify"],.geetest_canvas_bg,canvas[class*="verify"],.yidun_jigsaw [class*="yidun"] img,.yidun_modal img,[class*="yidun"] img';
   const findFirstIn = (root, selector) => {
     if (!root) return null;
     try { return root.querySelector(selector); } catch { return null; }

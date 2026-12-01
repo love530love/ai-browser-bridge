@@ -1,3 +1,26 @@
+## 0.54.0 — 2026-12-01（**上传 verified 的 selector/inputIndex 通路 + 滑块 yidun/iframe/真指针升级（152 工具，无新增工具）**）
+
+触发：另一会话的 `2026-12-01.md` 工作日志记录 Tesla/Moka 投递时 `browser_upload_verified` 在 ref/selector/inputIndex 三种定位下都报 `stale_ref generation=unknown`，只能改用 `browser_eval_verified` 注入 base64；同页易盾滑块（`.yidun_modal`）probe 识别不到、合成事件不被认可、真实指针在 hover 翻转时被 `coordinate_target_changed` 拒发。逐字对账后确认两件事性质不同：上传是**真桥缺陷**（schema 承诺了 selector/inputIndex，实现路径被封死），滑块是**已交付能力的覆盖缺口**（0.51/0.52 的滑块/验证码白名单未含 yidun modal，且默认只走 `trusted:false` 页面事件）。
+
+### 修复与升级
+
+- **上传 verified 的 ref-less 通路（`extension/page.js`）**：把 ref-less 上传分支从只认 `browser_upload` 扩展到 `browser_upload_verified`，并在分支内复用与 ref 路径完全相同的 verify 包装（`changeSnapshot` / `targetBaselineFor` / `verify`，三者定义均在分支之前）。隐藏 `input[type=file]`（`display:none`）因此可被 selector 或 `inputIndex` 精确定位一次后上传并独立验证；歧义 selector（命中 ≠1 个 file input）与越界 inputIndex 仍拒绝而非猜测；stale ref 仍走原有 ref 门，回归断言保留。`worker.js` 无需改——`page(name, {...prepared, ...routedArgs, ref: routedArgs.ref})` 的 spread 保留了 selector/inputIndex。
+- **滑块 yidun 白名单（`extension/page.js`）**：`SLIDER_ROOT_SELECTORS` 增 `.yidun_modal` / `.yidun_jigsaw`（保留 `.yidun_popup`，两者是不同层），`SLIDER_PIECE_SELECTORS` 增 `.yidun_slider` / `[class*="yidun-handler"]`，`SLIDER_BG_SELECTORS` 增 yidun modal/jigsaw 下的 img。这是**检测覆盖**改进：canvas 背景仍如实返回 `unsupported`，跨域图仍 `unreadable`，绝不猜偏移。
+- **滑块 iframe 路由（`src/tools.js` + `extension/worker.js`）**：`browser_slider_probe` 与 `browser_slider_solve_verified` 新增可选 `frame`（整数 ≥0，非必填）。worker 的 `frameArg` 透传到 probe/refresh/solve/swipe/status 每一步；`page()` 原本就按 `frame` 选 `frameIds`，所以 iframe 内的挑战不再因主帧探测不到而失败。复用了 0.52.0 captcha 已经验证过的按帧注入方案。
+- **真指针兜底（`src/tools.js` + `extension/worker.js`）**：`browser_slider_solve_verified` 新增 `pointerMode:'synthetic'|'cdp'`（默认 synthetic 不变，隐藏标签仍可用）。选 `cdp` 时，求解出的 CSS 坐标交给已有的 `guarded(send => pointer(send, {action:'drag'}))` 路径，走 `Input.dispatchMouseEvent`（`isTrusted:true`），用于站点拒绝合成事件的场景；CDP 不可用或指针未完成时返回 `cdp_pointer_unavailable` / `cdp_pointer_not_completed`，`retryable:false`，交回观察而非自动重放。成功判据仍是观测到的 `overlay_closed` / `pass_marker`，一次派发 + 独立观察的语义不变。
+- 工具数保持 **152**（两个工具仅扩 schema，无新增工具）。
+
+### 验收
+
+- 新增 `test/upload-verified-targets.test.js` 5 项：vm 内跑真实 `pageOperation.toString()`，用 `display:none` 的 file input 覆盖 selector / inputIndex 两条此前走不到的路径，验证 `selected.targetSource`、`verification` 与 `status` 形状；歧义 selector / 越界 index 拒绝；stale ref 回归守卫。新增 `test/slider-verification.test.js` 3 项：yidun 白名单常量、iframe frame 端到端透传、`pointerMode:cdp` 的 schema/守卫/非重放断言。
+- 定向回归：upload-verified 5/5、slider-verification 10/10、42 项跨套件（含 captcha / tool-index / tool-discovery / version）全绿。
+
+### 边界（必须如实转达）
+
+- 滑块升级**不等于「任何站点都能自动过」**。canvas 背景、跨域图、旋转/多缺口、行为轨迹判卷仍可能拒绝；`pointerMode:'cdp'` 只解决 `isTrusted`，不能替代站点自己的判卷。站点拒绝时如实返回 `unsupported` / `failed` / `uncertain`，不盲试、不接第三方打码。
+- 上传 verified 的 selector 仍要求**恰好一个**匹配，inputIndex 仍要求索引存在；这是防误传的刻意拒绝，不是缺陷。
+- 用户授权边界不变：只用于用户自己授权流程里的正常安全验证，不处理凭据、不绕过 Chrome/系统权限提示。
+
 ## 0.53.0 — 2026-11-30（**锚点重定位（隐私 P 档）/ browser_read Markdown 导出（152 工具）**）
 
 触发：用户调研 [Scrapling](https://github.com/d4vinci/Scrapling) 的「自适应选择器」后询问是否引入；确认走「借鉴思想、不引入依赖」路线，并拍板两个口径——锚点隐私档位 = **P：仅哈希特征**，Markdown 交付面 = **仅 `browser_read` 内联**。要达到「网站改版后选择器失效仍能找回元素」，不能只靠重读页面，还要能把一次已验证的定位固化成特征锚点。

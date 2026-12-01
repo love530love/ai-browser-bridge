@@ -1515,15 +1515,22 @@ async function execute(name, args, commandContext = { socket, epoch: connectionE
   };
   if (name === 'browser_action') return await runBrowserAction(args);
   if (name === 'browser_slider_probe') {
-    return await page('browser_slider_probe', { selector: args.selector });
+    // 0.54.0: yidun and several SSO widgets mount the jigsaw inside an
+    // iframe. page() already targets frameIds when `frame` is an integer; pass
+    // it through so the probe can reach a challenge the main frame cannot see.
+    return await page('browser_slider_probe', {
+      ...(typeof args.selector === 'string' ? { selector: args.selector } : {}),
+      ...(Number.isInteger(args.frame) ? { frame: args.frame } : {})
+    });
   }
   if (name === 'browser_slider_solve_verified') {
     if (args.expectedUrl && args.expectedUrl !== tab.url) throw new Error('Observation URL is stale. Read page again.');
     const selector = args.selector;
+    const frameArg = Number.isInteger(args.frame) ? { frame: args.frame } : {};
     const maxAttempts = Math.min(3, Math.max(1, Number.isInteger(args.maxAttempts) ? args.maxAttempts : 2));
     const refreshFirst = args.refreshFirst !== false;
     const observations = [];
-    const pre = await page('browser_slider_probe', { selector });
+    const pre = await page('browser_slider_probe', { ...frameArg, ...(typeof selector === 'string' ? { selector } : {}) });
     if (pre?.found !== true) {
       return { status: 'failed', reason: 'slider_not_found', dispatched: false, retryable: false, probe: pre ?? null,
         recommendedNextAction: 'No visible slider/jigsaw challenge was found, so nothing was dispatched. Trigger the action that opens it (for example click 获取验证码) and call this tool again.' };
@@ -1541,9 +1548,9 @@ async function execute(name, args, commandContext = { socket, epoch: connectionE
       // token is short-lived (about two minutes on CNIPA). Refresh first on every
       // attempt, then solve immediately on the image we just received.
       const refresh = (refreshFirst || attempt > 1)
-        ? await page('browser_slider_refresh', { selector, timeoutMs: args.refreshTimeoutMs ?? 2500 })
+        ? await page('browser_slider_refresh', { ...frameArg, ...(typeof selector === 'string' ? { selector } : {}), timeoutMs: args.refreshTimeoutMs ?? 2500 })
         : { status: 'skipped', dispatched: false, reason: 'refresh_disabled' };
-      const solved = await page('browser_slider_solve', { selector, startInsetPx: args.startInsetPx });
+      const solved = await page('browser_slider_solve', { ...frameArg, ...(typeof selector === 'string' ? { selector } : {}), startInsetPx: args.startInsetPx });
       if (solved?.status !== 'solved') {
         observations.push({ attempt, refresh: refresh?.status ?? null, solve: solved?.status ?? null, reason: solved?.reason ?? null });
         if (solved?.status === 'unreadable' || solved?.status === 'unsupported') {
@@ -1559,11 +1566,43 @@ async function execute(name, args, commandContext = { socket, epoch: connectionE
           solve: solved, attempts: observations.length, observations,
           recommendedNextAction: `The best correlation (${solved.confidence}) is below the requested ${args.requireConfidence} confidence. Inspect the challenge with browser_screenshot; no drag was dispatched.` };
       }
-      const drag = await page('browser_synthetic_swipe', {
-        x: solved.start.x, y: solved.start.y, endX: solved.end.x, endY: solved.end.y,
-        steps: Math.min(24, Math.max(2, Number.isInteger(args.steps) ? args.steps : 14)),
-        selector: solved.pieceSelector
-      });
+      // 0.54.0: some sites reject `trusted:false` page events. pointerMode:'cdp'
+      // dispatches the same computed offset through CDP Input.dispatchMouseEvent
+      // (isTrusted:true) via the already-guarded pointer path. It is opt-in:
+      // the synchronous page tick remains the default because it works on
+      // hidden tabs, while CDP needs a scriptable foreground-capable target.
+      const dragSteps = Math.min(24, Math.max(2, Number.isInteger(args.steps) ? args.steps : 14));
+      let drag;
+      if (args.pointerMode === 'cdp') {
+        try {
+          const pointerResult = await guarded(send => pointer(send, {
+            x: solved.start.x, y: solved.start.y, endX: solved.end.x, endY: solved.end.y,
+            action: 'drag', steps: dragSteps
+          }));
+          drag = {
+            dispatched: pointerResult.completed !== false,
+            mode: 'cdp',
+            trusted: true,
+            target: { start: solved.start, end: solved.end, frameId: Number.isInteger(args.frame) ? args.frame : 0 },
+            pointerResult
+          };
+          if (!drag.dispatched) {
+            drag.reason = 'cdp_pointer_not_completed';
+            drag.recommendedNextAction = 'The CDP pointer did not complete. Re-observe the widget; do not replay the drag blindly.';
+          }
+        } catch (pointerError) {
+          drag = { dispatched: false, mode: 'cdp', reason: 'cdp_pointer_unavailable',
+            error: String(pointerError?.message ?? pointerError).slice(0, 240),
+            recommendedNextAction: 'CDP input could not be attached to this tab. Re-observe and use the default synthetic pointer mode or the visual route.' };
+        }
+      } else {
+        drag = await page('browser_synthetic_swipe', {
+          ...frameArg,
+          x: solved.start.x, y: solved.start.y, endX: solved.end.x, endY: solved.end.y,
+          steps: dragSteps,
+          selector: solved.pieceSelector
+        });
+      }
       if (!drag?.dispatched) {
         observations.push({ attempt, solve: 'solved', drag: drag?.reason ?? 'not_dispatched' });
         return { status: 'failed', reason: 'drag_not_dispatched', dispatched: false, retryable: false,
@@ -1575,7 +1614,7 @@ async function execute(name, args, commandContext = { socket, epoch: connectionE
       let status = null;
       while (Date.now() < deadline) {
         await new Promise(resolve => setTimeout(resolve, 250));
-        status = await page('browser_slider_status', { selector, baselineToken });
+        status = await page('browser_slider_status', { ...frameArg, ...(typeof selector === 'string' ? { selector } : {}), baselineToken });
         if (status?.phase && status.phase !== 'pending') break;
       }
       observations.push({ attempt,

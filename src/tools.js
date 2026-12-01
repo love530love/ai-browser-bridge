@@ -667,13 +667,15 @@ export const TOOLS = [
     timeoutMs: timeoutMs(10000), agent
   }, ['tabId', 'action', 'expectedUrl', 'expect']),
   tool('browser_slider_probe', 'Read-only probe of a slider/jigsaw verification widget (for example the CNIPA SSO 安全验证 before 获取验证码). Finds the visible challenge container, its background image, movable piece, track, refresh control and message, with display rects and a non-secret token for detecting a refreshed image. Reports status not_found when no visible widget matches; that is not proof the page has no challenge - trigger the action that opens it first. Never moves anything.', {
-    tabId, selector: text(1000), agent
+    tabId, frame: { type: 'integer', minimum: 0 }, selector: text(1000), agent
   }, ['tabId'], true),
-  tool('browser_slider_solve_verified', 'Solve a slider/jigsaw verification end to end and report the observed verdict. Refreshes the challenge first by default (a stale token fails no matter how exact the offset is), reads the background and piece images as pixels in the page, computes the horizontal offset by Pearson correlation, converts natural pixels to CSS pixels, drags the handle once with one synchronous page tick (works on a hidden tab), then watches for an observed outcome: overlay closed or pass marker is success, a fresh image or fail text is an observed failure and may be retried up to maxAttempts (default 2) with a new refresh. No signal before the deadline returns uncertain and is never retried automatically. Cross-origin or canvas-painted images return unsupported with a visual-route handoff instead of guessing. This is for an authorized verification step in the user\'s own flow; a character code image or an image-grid challenge is handled by browser_captcha_read_character and browser_captcha_click_verified instead.', {
+  tool('browser_slider_solve_verified', 'Solve a slider/jigsaw verification end to end and report the observed verdict. Refreshes the challenge first by default (a stale token fails no matter how exact the offset is), reads the background and piece images as pixels in the page, computes the horizontal offset by Pearson correlation, converts natural pixels to CSS pixels, drags the handle once with one synchronous page tick (works on a hidden tab), then watches for an observed outcome: overlay closed or pass marker is success, a fresh image or fail text is an observed failure and may be retried up to maxAttempts (default 2) with a new refresh. No signal before the deadline returns uncertain and is never retried automatically. Cross-origin or canvas-painted images return unsupported with a visual-route handoff instead of guessing. 0.54.0: optional frame routes the challenge inside an iframe, and pointerMode:"cdp" dispatches the drag through CDP Input.dispatchMouseEvent (isTrusted:true) for sites that reject synthetic page events; the default synthetic mode still works on hidden tabs. This is for an authorized verification step in the user\'s own flow; a character code image or an image-grid challenge is handled by browser_captcha_read_character and browser_captcha_click_verified instead.', {
     tabId,
+    frame: { type: 'integer', minimum: 0 },
     selector: text(1000),
     expectedUrl: text(8000),
     refreshFirst: { type: 'boolean' },
+    pointerMode: { type: 'string', enum: ['synthetic', 'cdp'] },
     maxAttempts: { type: 'integer', minimum: 1, maximum: 3 },
     steps: { type: 'integer', minimum: 2, maximum: 24 },
     startInsetPx: { type: 'number', minimum: 0, maximum: 200 },
