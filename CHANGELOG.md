@@ -15,6 +15,13 @@
 - 新增 `test/upload-verified-targets.test.js` 5 项：vm 内跑真实 `pageOperation.toString()`，用 `display:none` 的 file input 覆盖 selector / inputIndex 两条此前走不到的路径，验证 `selected.targetSource`、`verification` 与 `status` 形状；歧义 selector / 越界 index 拒绝；stale ref 回归守卫。新增 `test/slider-verification.test.js` 3 项：yidun 白名单常量、iframe frame 端到端透传、`pointerMode:cdp` 的 schema/守卫/非重放断言。
 - 定向回归：upload-verified 5/5、slider-verification 10/10、42 项跨套件（含 captcha / tool-index / tool-discovery / version）全绿。
 
+### 部署（2026-12-01 22:55 +0800，已完成）
+
+- **idle 门控重启**：`node src/cli.js restart-service-when-idle --apply` → intent `3a190bc3-701a-4345-b633-dab3a460e45e`，pid 29884 → **85648**，`serviceVersion:"0.54.0"`、`runningBuildId = diskBuildId = 149295e0…`、`deploymentStale:false`。首次尝试时另一会话 `job-apply-agent` 持有 tab 租约（22:30–22:53 持续续租），`--apply` 如实返回 `waiting`（`busy:["active","activeCount","tabLeases"]`）；租约清空后才执行，**未打断任何在途投递**。
+- **扩展重载（按 hostId，未抢前台）**：`h-b76b872f85d347a49e00`（内嵌 Chrome 158）session `3d20bce3…` → `40ddd749…`；`h-0b47a521c4384e90beb4`（系统 Chrome 156）session `50900efb…` → `925bbf7c…`；两次均 `reason:"extension_reload_verified"`、`verified:true`、`focusRequired:false`、`expectedVersion:"0.54.0"`。复验 `browser_hosts` 两宿主均 `extensionVersion:"0.54.0"`、`connected:true`。
+- **验证**：`status` → 0.54.0 / `149295e0…` / pid 85648 / `deploymentStale:false`；`doctor` → **13/13 PASS、ok:true**（含 `service-build-current`、`deployment-current`、`queue-idle`）；`heartbeat --no-remediate` → `verdict:"clean"`、`provenClean:true`、`findings:[]`、`degraded:false`、cycle `dc9a0ad3…`；工具面 **152**，`browser_slider_probe.frame`、`browser_slider_solve_verified.frame`、`.pointerMode:["synthetic","cdp"]` 均已由运行中的服务返回，`browser_upload_verified.required` 仍为 `["tabId","filePath","sha256","expect"]`。
+- **诚实边界**：`errorListCleared:null` / `errorList.status:"not_attempted"`（未请求 `clearErrors:true`），因此扩展错误列表「未清除、状态未知」，不写成已清空。
+
 ### 边界（必须如实转达）
 
 - 滑块升级**不等于「任何站点都能自动过」**。canvas 背景、跨域图、旋转/多缺口、行为轨迹判卷仍可能拒绝；`pointerMode:'cdp'` 只解决 `isTrusted`，不能替代站点自己的判卷。站点拒绝时如实返回 `unsupported` / `failed` / `uncertain`，不盲试、不接第三方打码。
