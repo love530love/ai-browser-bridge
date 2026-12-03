@@ -17,7 +17,8 @@ export const TOOL_GROUPS = [
     'browser_at', 'browser_read', 'browser_eval', 'browser_eval_verified', 'browser_observe', 'browser_ax_snapshot', 'browser_find_text',
     'browser_find_element', 'browser_locate', 'browser_anchor', 'browser_anchor_write', 'browser_ocr', 'browser_shadow_tree', 'browser_frames', 'browser_performance',
     'browser_wait_for_selector', 'browser_script_inventory', 'browser_source_map', 'browser_event_listeners',
-    'browser_dom_snapshot', 'browser_framework_tree', 'browser_css_styles'
+    'browser_dom_snapshot', 'browser_framework_tree', 'browser_css_styles',
+    'browser_interaction_context'
   ] },
   { id: 'act', purpose: '点、填、选、按键、滚动', tools: [
     'browser_prepare_action', 'browser_click', 'browser_click_verified', 'browser_fill',

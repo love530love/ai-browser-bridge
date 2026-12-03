@@ -2299,6 +2299,142 @@ export async function pageOperation(name, args, allowedOrigins, allSites = false
       url: location.href,
       note: 'The element that held focus after the previous action. valueLength is a DOM measurement, not proof that the site accepted the value.' };
   }
+  // 0.57.0: read-only snapshot of the signals the *user's current browser*
+  // really exposes. The bridge never invents, randomises or normalises device
+  // or identity signals: it reports what this document can observe and says
+  // plainly that a page-observable value is not proof of hardware identity.
+  // The caller (the agent) owns every decision taken from these signals.
+  if (name === 'browser_interaction_context') {
+    const ctxSafe = (fn, fallback = null) => { try { return fn(); } catch { return fallback; } };
+    const nav = typeof navigator === 'undefined' ? null : navigator;
+    const webdriver = nav && typeof nav.webdriver === 'boolean' ? nav.webdriver : null;
+    const uaData = ctxSafe(() => {
+      const source = nav?.userAgentData;
+      if (!source) return null;
+      return {
+        brands: Array.isArray(source.brands)
+          ? source.brands.slice(0, 8).map(brand => ({ brand: String(brand?.brand ?? ''), version: String(brand?.version ?? '') }))
+          : null,
+        mobile: typeof source.mobile === 'boolean' ? source.mobile : null,
+        platform: typeof source.platform === 'string' ? source.platform : null
+      };
+    });
+    const connectionSource = nav?.connection || nav?.mozConnection || nav?.webkitConnection || null;
+    const connection = connectionSource ? {
+      effectiveType: ctxSafe(() => connectionSource.effectiveType ?? null),
+      downlink: ctxSafe(() => connectionSource.downlink ?? null),
+      rtt: ctxSafe(() => connectionSource.rtt ?? null),
+      saveData: ctxSafe(() => connectionSource.saveData ?? null)
+    } : null;
+    const screenInfo = typeof screen === 'undefined' ? null : {
+      width: ctxSafe(() => screen.width),
+      height: ctxSafe(() => screen.height),
+      availWidth: ctxSafe(() => screen.availWidth),
+      availHeight: ctxSafe(() => screen.availHeight),
+      colorDepth: ctxSafe(() => screen.colorDepth),
+      pixelDepth: ctxSafe(() => screen.pixelDepth),
+      orientation: ctxSafe(() => screen.orientation
+        ? { type: ctxSafe(() => screen.orientation.type), angle: ctxSafe(() => screen.orientation.angle) }
+        : null)
+    };
+    const vvInfo = typeof globalThis.visualViewport === 'undefined' ? null : {
+      width: ctxSafe(() => globalThis.visualViewport.width),
+      height: ctxSafe(() => globalThis.visualViewport.height),
+      offsetLeft: ctxSafe(() => globalThis.visualViewport.offsetLeft),
+      offsetTop: ctxSafe(() => globalThis.visualViewport.offsetTop),
+      pageScale: ctxSafe(() => globalThis.visualViewport.pageScale),
+      scale: ctxSafe(() => globalThis.visualViewport.scale)
+    };
+    const active = ctxSafe(() => document.activeElement);
+    const activeLabel = ctxSafe(() => typeof label === 'function' ? label(active) : null);
+    const activeElement = active ? {
+      tag: ctxSafe(() => String(active.tagName || '').toLowerCase()) || null,
+      type: ctxSafe(() => active.getAttribute?.('type') ?? null),
+      role: ctxSafe(() => active.getAttribute?.('role') ?? null),
+      label: typeof activeLabel === 'string' && activeLabel.length > 200 ? activeLabel.slice(0, 200) : activeLabel,
+      labelTruncated: typeof activeLabel === 'string' && activeLabel.length > 200,
+      valueLength: ctxSafe(() => typeof active.value === 'string'
+        ? active.value.length
+        : (active.isContentEditable ? String(active.textContent || '').length : null)),
+      secret: ctxSafe(() => !!active.matches?.('input[type=password]') || !!active.closest?.('[data-ai-private]'))
+    } : null;
+    const media = ctxSafe(() => typeof matchMedia !== 'function' ? null : ({
+      prefersDark: matchMedia('(prefers-color-scheme: dark)').matches,
+      reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches
+    }));
+    const timezone = ctxSafe(() => typeof Intl !== 'undefined' && Intl.DateTimeFormat
+      ? Intl.DateTimeFormat().resolvedOptions().timeZone ?? null : null);
+    const visibilityState = ctxSafe(() => document.visibilityState) ?? null;
+    const hasFocus = ctxSafe(() => typeof document.hasFocus === 'function' ? document.hasFocus() : null);
+    const frames = args.includeFrames === true ? ctxSafe(() => {
+      const list = [];
+      for (const frame of Array.from(globalThis.frames || []).slice(0, 20)) {
+        list.push(ctxSafe(() => ({ url: frame.location.href, origin: frame.location.origin, accessible: true }),
+          { url: null, origin: null, accessible: false }));
+      }
+      return list;
+    }, []) : null;
+    const signals = {
+      capturedAt: ctxSafe(() => new Date().toISOString()),
+      document: {
+        url: ctxSafe(() => location.href),
+        origin: ctxSafe(() => location.origin),
+        protocol: ctxSafe(() => location.protocol),
+        title: ctxSafe(() => document.title),
+        lang: ctxSafe(() => document.documentElement?.lang ?? null),
+        readyState: ctxSafe(() => document.readyState),
+        visibilityState, hasFocus,
+        characterSet: ctxSafe(() => document.characterSet)
+      },
+      viewport: {
+        innerWidth: ctxSafe(() => globalThis.innerWidth),
+        innerHeight: ctxSafe(() => globalThis.innerHeight),
+        scrollX: ctxSafe(() => globalThis.scrollX),
+        scrollY: ctxSafe(() => globalThis.scrollY),
+        devicePixelRatio: ctxSafe(() => globalThis.devicePixelRatio),
+        visualViewport: vvInfo
+      },
+      screen: screenInfo,
+      navigator: {
+        userAgent: ctxSafe(() => nav?.userAgent ?? null),
+        vendor: ctxSafe(() => nav?.vendor ?? null),
+        platform: ctxSafe(() => nav?.platform ?? null),
+        language: ctxSafe(() => nav?.language ?? null),
+        languages: Array.isArray(ctxSafe(() => nav?.languages)) ? ctxSafe(() => nav.languages).slice(0, 16) : [],
+        hardwareConcurrency: ctxSafe(() => nav?.hardwareConcurrency ?? null),
+        deviceMemory: ctxSafe(() => nav?.deviceMemory ?? null),
+        maxTouchPoints: ctxSafe(() => nav?.maxTouchPoints ?? null),
+        webdriver,
+        userAgentData: uaData
+      },
+      timezone,
+      connection,
+      media,
+      activeElement,
+      ...(frames ? { frames } : {})
+    };
+    const notes = [];
+    if (visibilityState && visibilityState !== 'visible') notes.push('Document is hidden: timers are throttled and CSS transitions may never finish. DOM/CDP writes still work; re-observe instead of assuming a visual result.');
+    if (webdriver === true) notes.push('The browser reports navigator.webdriver=true. The bridge does not modify this value; the calling agent decides what it means for its task.');
+    if (!nav) notes.push('This document exposes no navigator object, so device/browser signals are unknown rather than empty.');
+    if (media?.reducedMotion) notes.push('The user agent reports prefers-reduced-motion: reduce; humanize cadence may be less appropriate here.');
+    return {
+      status: 'ok', tabId: args.tabId ?? null, signals, notes,
+      authenticity: {
+        fabricated: false,
+        modifiedByBridge: false,
+        signalSource: 'user-browser document, observed read-only',
+        caveat: 'Page-observable values are the user browser\'s real current signals, not proof of physical hardware identity and not a claim about any site\'s risk decision.'
+      },
+      handoff: {
+        blocking: false,
+        decisionOwner: 'calling agent',
+        nextTool: 'browser_observe',
+        nextTools: ['browser_observe', 'browser_health', 'browser_screenshot'],
+        rationale: 'The bridge returns evidence only. Use these signals for your own decision; no capability here waits for human confirmation or changes the browser environment.'
+      }
+    };
+  }
   if (name === 'browser_read') {
     const started = performance.now();
     const deadline = started + (args.budgetMs ?? 6000);

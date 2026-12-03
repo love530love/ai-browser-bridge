@@ -690,6 +690,18 @@ function decorateFrameRefs(value, frameId) {
 async function execute(name, args, commandContext = { socket, epoch: connectionEpoch }) {
   const commandSocket = commandContext.socket;
   const commandEpoch = commandContext.epoch;
+  // 0.57.0: every stopped/unobserved branch still hands the caller a usable
+  // route. This is a return value, never an auto-dispatch: the calling agent
+  // owns the decision and the bridge never blocks the task on itself.
+  const agentHandoff = (nextTool, argsForTool, rationale, evidence = null) => ({
+    blocking: false,
+    decisionOwner: 'calling agent',
+    nextTool: Array.isArray(nextTool) ? nextTool[0] : nextTool,
+    nextTools: Array.isArray(nextTool) ? nextTool : [nextTool],
+    args: argsForTool,
+    rationale,
+    ...(evidence ? { evidence } : {})
+  });
   let pointerPressesAttempted = 0;
   const config = await settings();
   if (!config.enabled) throw new Error('Extension paused');
@@ -1515,6 +1527,14 @@ async function execute(name, args, commandContext = { socket, epoch: connectionE
     return { dispatched: args.action, inspectOutcome: true, ...(pointerResult?.release ? { pointerRelease: pointerResult.release } : {}) };
   };
   if (name === 'browser_action') return await runBrowserAction(args);
+  // 0.57.0: read-only real-signal snapshot. Keep this on the page path so the
+  // values come from the user's actual document, not a worker-side guess.
+  if (name === 'browser_interaction_context') {
+    return await page('browser_interaction_context', {
+      tabId: args.tabId,
+      ...(args.includeFrames === true ? { includeFrames: true } : {})
+    });
+  }
   if (name === 'browser_slider_probe') {
     // 0.54.0: yidun and several SSO widgets mount the jigsaw inside an
     // iframe. page() already targets frameIds when `frame` is an integer; pass
@@ -1534,11 +1554,17 @@ async function execute(name, args, commandContext = { socket, epoch: connectionE
     const pre = await page('browser_slider_probe', { ...frameArg, ...(typeof selector === 'string' ? { selector } : {}) });
     if (pre?.found !== true) {
       return { status: 'failed', reason: 'slider_not_found', dispatched: false, retryable: false, probe: pre ?? null,
-        recommendedNextAction: 'No visible slider/jigsaw challenge was found, so nothing was dispatched. Trigger the action that opens it (for example click 获取验证码) and call this tool again.' };
+        recommendedNextAction: 'No visible slider/jigsaw challenge was found, so nothing was dispatched. Trigger the action that opens it (for example click 获取验证码) and call this tool again.',
+        handoff: agentHandoff('browser_observe', { tabId: args.tabId },
+          'No challenge was visible, so the bridge stopped without writing. Re-observe, open the challenge through the normal UI, then call the solver again. The task is not blocked by this result.',
+          { reason: 'slider_not_found' }) };
     }
     if (!pre.piece || !pre.background) {
       return { status: 'unsupported', reason: 'slider_parts_not_found', dispatched: false, retryable: false, probe: pre,
-        recommendedNextAction: 'A verification container is visible but its background/piece pair could not be resolved. Use browser_screenshot and the visual/coordinate route; do not guess a drag.' };
+        recommendedNextAction: 'A verification container is visible but its background/piece pair could not be resolved. Use browser_screenshot and the visual/coordinate route; do not guess a drag.',
+        handoff: agentHandoff('browser_screenshot', { tabId: args.tabId },
+          'The container was found but its image pair was not. The bridge returns the probe and stops without guessing; the calling agent can take the visual route and continue.',
+          { probe: pre }) };
     }
     // 0.55.0: CDP capture fallback. Page.captureScreenshot reads the compositor,
     // so it is immune to CORS and to a tainted canvas - the two reasons the
@@ -1650,7 +1676,11 @@ async function execute(name, args, commandContext = { socket, epoch: connectionE
         if (solved?.reason === 'image_source_not_found' && solved?.capture?.piece === true && solved?.capture?.pieceHasImage === false) {
           return { status: 'unsupported', reason: 'piece_is_control_not_image', dispatched: false, retryable: false,
             attempts: observations.length, observations, refresh, probe: pre, solve: solved, capture: captureEvidence,
-            recommendedNextAction: 'The element matched as the piece is a drag handle with no image of its own (the puzzle is painted into the same canvas), so a capture of it would photograph the handle. Use mode:"assist" to get the computed route, or browser_screenshot and solve it visually; do not guess the offset.' };
+            recommendedNextAction: 'The element matched as the piece is a drag handle with no image of its own (the puzzle is painted into the same canvas), so a capture of it would photograph the handle. Use mode:"assist" to get the computed route, or browser_screenshot and solve it visually; do not guess the offset.',
+            handoff: agentHandoff(['browser_slider_solve_verified', 'browser_screenshot'],
+              { tabId: args.tabId, mode: 'assist', includeImage: false },
+              'The piece selector points at a handle, not an image. Nothing was dragged. Call assist mode for the computed route or take the visual route; the decision stays with the calling agent.',
+              { reason: 'piece_is_control_not_image', solve: solved }) };
         }
         // A capture was attempted and still did not produce readable pixels, or
         // the page itself says the pixels are unreadable: retrying the same
@@ -1658,7 +1688,11 @@ async function execute(name, args, commandContext = { socket, epoch: connectionE
         if (solved?.status === 'unreadable' || solved?.status === 'unsupported' || captureEvidence?.used === true) {
           return { ...solved, status: 'unsupported', dispatched: false, retryable: false,
             attempts: observations.length, observations, refresh, probe: pre, capture: captureEvidence,
-            recommendedNextAction: solved?.note || 'The challenge images cannot be read here, even through a CDP capture. Use mode:"assist" or the visual/coordinate route; do not guess an offset.' };
+            recommendedNextAction: solved?.note || 'The challenge images cannot be read here, even through a CDP capture. Use mode:"assist" or the visual/coordinate route; do not guess an offset.',
+            handoff: agentHandoff(['browser_slider_solve_verified', 'browser_screenshot'],
+              { tabId: args.tabId, mode: 'assist', includeImage: true },
+              'The image pair is not readable here, even after a CDP capture. The bridge reports the evidence and does not guess an offset; the caller decides how to continue.',
+              { reason: solved?.reason ?? 'images_unreadable', capture: captureEvidence }) };
         }
         continue;
       }
@@ -1666,7 +1700,10 @@ async function execute(name, args, commandContext = { socket, epoch: connectionE
       if (args.requireConfidence && confidenceRank[solved.confidence] < confidenceRank[args.requireConfidence]) {
         return { status: 'failed', reason: 'confidence_below_requirement', dispatched: false, retryable: false,
           solve: solved, attempts: observations.length, observations,
-          recommendedNextAction: `The best correlation (${solved.confidence}) is below the requested ${args.requireConfidence} confidence. Inspect the challenge with browser_screenshot; no drag was dispatched.` };
+          recommendedNextAction: `The best correlation (${solved.confidence}) is below the requested ${args.requireConfidence} confidence. Inspect the challenge with browser_screenshot; no drag was dispatched.`,
+          handoff: agentHandoff('browser_screenshot', { tabId: args.tabId },
+            'The computed match is weaker than requested. Nothing was dragged; the caller can inspect the image and decide whether to lower the threshold or take another route.',
+            { confidence: solved.confidence, required: args.requireConfidence }) };
       }
       // 0.55.0 assist mode: compute the offset, return it with an optional
       // capture, and dispatch NOTHING. Some widgets reject automation at the
@@ -1690,7 +1727,9 @@ async function execute(name, args, commandContext = { socket, epoch: connectionE
         return { status: 'assist', dispatched: false, retryable: false, mode: 'assist',
           solve: solved, capture: captureEvidence, screenshot, probe: pre,
           attempts: observations.length, observations,
-          handoff: 'Nothing was dragged. start/end are the computed drag endpoints; a human or a trusted pointer must perform the drag. The bridge does not claim the challenge is solved.',
+          handoff: agentHandoff(['browser_screenshot', 'browser_action'], { tabId: args.tabId },
+            'Nothing was dragged. start/end are the computed drag endpoints; the calling agent decides how to perform the drag. The bridge does not claim the challenge is solved and does not block the task.',
+            { start: solved.start, end: solved.end, correlation: solved.correlation, confidence: solved.confidence, screenshotReturned: Boolean(screenshot) }),
           recommendedNextAction: 'Drag the handle once from solve.start to solve.end, then read browser_slider_status to confirm the phase (closed/passed). Do not replay automatically.' };
       }
       // 0.54.0: some sites reject `trusted:false` page events. pointerMode:'cdp'
@@ -1735,7 +1774,10 @@ async function execute(name, args, commandContext = { socket, epoch: connectionE
         observations.push({ attempt, solve: 'solved', drag: drag?.reason ?? 'not_dispatched' });
         return { status: 'failed', reason: 'drag_not_dispatched', dispatched: false, retryable: false,
           attempts: observations.length, observations, solve: solved, drag,
-          recommendedNextAction: 'The offset was computed but the drag could not be dispatched (the handle was not found). Re-observe the widget and probe again; nothing was dragged.' };
+          recommendedNextAction: 'The offset was computed but the drag could not be dispatched (the handle was not found). Re-observe the widget and probe again; nothing was dragged.',
+          handoff: agentHandoff(['browser_observe', 'browser_slider_solve_verified'], { tabId: args.tabId, mode: 'assist' },
+            'The offset was computed but no drag was dispatched. The caller can re-observe and retry the assist route; this result never blocks the task.',
+            { reason: drag?.reason ?? 'not_dispatched', solve: solved }) };
       }
       const baselineToken = solved.token ?? null;
       const deadline = Date.now() + Math.min(10000, Math.max(1000, Number(args.timeoutMs) || 4000));
@@ -1760,11 +1802,17 @@ async function execute(name, args, commandContext = { socket, epoch: connectionE
       return { status: 'uncertain', dispatched: true, retryable: false, requiresObservation: true,
         reason: 'slider_outcome_not_observed', verification: status ?? null,
         solve: solved, drag, attempts: observations.length, observations,
-        recommendedNextAction: 'The drag was dispatched but neither success nor failure was observed before the deadline. Re-observe the page; do not drag again automatically.' };
+        recommendedNextAction: 'The drag was dispatched but neither success nor failure was observed before the deadline. Re-observe the page; do not drag again automatically.',
+        handoff: agentHandoff(['browser_observe', 'browser_read'], { tabId: args.tabId },
+          'The outcome was not observed, so the bridge will not claim success or replay the drag. Continue the original flow with a fresh observation; the task is not blocked by this uncertainty.',
+          { reason: 'slider_outcome_not_observed', verification: status ?? null }) };
     }
     return { status: 'failed', dispatched: observations.length > 0, retryable: false,
       reason: 'slider_failed_after_attempts', attempts: observations.length, observations,
-      recommendedNextAction: 'Every attempt ended in an observed failure or a fresh challenge. Stop and inspect the widget with browser_screenshot; blind retries count as failed attempts on the site.' };
+      recommendedNextAction: 'Every attempt ended in an observed failure or a fresh challenge. Stop and inspect the widget with browser_screenshot; blind retries count as failed attempts on the site.',
+      handoff: agentHandoff(['browser_screenshot', 'browser_observe'], { tabId: args.tabId },
+        'All bounded attempts ended in an observed failure or a fresh challenge. The bridge stops instead of retrying blindly and returns the full observation trail for the calling agent to continue.',
+        { attempts: observations.length }) };
   }
   // ---- CAPTCHA orchestration (0.52.0) -------------------------------------
   // The page reports one frame's challenge at a time, because a tile ref is
@@ -1941,12 +1989,18 @@ async function execute(name, args, commandContext = { socket, epoch: connectionE
         reason: routedArgs.ref ? 'target_ref_stale' : 'challenge_not_found', probe: pre,
         recommendedNextAction: routedArgs.ref
           ? 'The challenge that ref pointed at is gone or re-rendered. Probe again and pick tiles from the fresh challenge; nothing was clicked.'
-          : 'No visible verification challenge was found, so nothing was clicked. Trigger the action that opens it first.' };
+          : 'No visible verification challenge was found, so nothing was clicked. Trigger the action that opens it first.',
+        handoff: agentHandoff('browser_captcha_probe', { tabId: args.tabId },
+          'No current challenge could be resolved from that target, so nothing was clicked. Re-probe and continue; the calling agent decides the next step and the task is not blocked.',
+          { reason: routedArgs.ref ? 'target_ref_stale' : 'challenge_not_found' }) };
     }
     if (typeof args.expectedToken === 'string' && args.expectedToken && challenge.token !== args.expectedToken) {
       return { status: 'stale', found: true, dispatched: false, retryable: false, reason: 'challenge_token_changed',
         expectedToken: args.expectedToken, actualToken: challenge.token, challenge,
-        recommendedNextAction: 'The challenge changed after it was read. Capture and read the fresh challenge before clicking; nothing was clicked.' };
+        recommendedNextAction: 'The challenge changed after it was read. Capture and read the fresh challenge before clicking; nothing was clicked.',
+        handoff: agentHandoff(['browser_captcha_probe', 'browser_captcha_capture'], { tabId: args.tabId },
+          'The challenge token changed, so the old selection would be stale. Nothing was clicked; capture the fresh challenge and decide again.',
+          { expectedToken: args.expectedToken, actualToken: challenge.token }) };
     }
     // The count is re-checked inside the same page call that clicks, so a
     // re-render that lands between this probe and the click still refuses.
@@ -1969,7 +2023,10 @@ async function execute(name, args, commandContext = { socket, epoch: connectionE
     if (click?.status === 'uncertain') {
       return { status: 'uncertain', found: true, dispatched: click.dispatched === true, retryable: false, requiresObservation: true,
         reason: 'captcha_click_not_observed', clicks: click.clicks, stopped: click.stopped, challenge,
-        recommendedNextAction: click.note ?? 'A click produced no observable state change, so the sequence stopped. Do not replay it: re-probe and inspect a fresh capture first.' };
+        recommendedNextAction: click.note ?? 'A click produced no observable state change, so the sequence stopped. Do not replay it: re-probe and inspect a fresh capture first.',
+        handoff: agentHandoff(['browser_captcha_probe', 'browser_captcha_capture'], { tabId: args.tabId },
+          'A click produced no observable change, so the sequence stopped without guessing. Re-probe and capture the current challenge; the calling agent continues from fresh evidence.',
+          { stopped: click.stopped ?? null, clicks: click.clicks ?? null }) };
     }
     if (args.submit !== true) {
       return { status: 'clicked', found: true, dispatched: true, retryable: false,
@@ -2010,16 +2067,25 @@ async function execute(name, args, commandContext = { socket, epoch: connectionE
     if (phase === 'new_round') {
       return { status: 'next_round', found: true, dispatched: true, retryable: false,
         outcome: 'new_round', clicks: click.clicks, submit, verification: status ?? null,
-        recommendedNextAction: 'A new round or a fresh challenge was observed. Probe and capture it again and answer the new instruction; do not reuse the previous tile selection.' };
+        recommendedNextAction: 'A new round or a fresh challenge was observed. Probe and capture it again and answer the new instruction; do not reuse the previous tile selection.',
+        handoff: agentHandoff(['browser_captcha_probe', 'browser_captcha_capture'], { tabId: args.tabId },
+          'A fresh round was observed, so the previous selection is obsolete. The bridge returns the transition and continues from the new challenge; no task stop is implied.',
+          { phase, token: status?.token ?? null }) };
     }
     if (phase === 'failed') {
       return { status: 'failed', found: true, dispatched: true, retryable: false,
         outcome: 'rejected', clicks: click.clicks, submit, verification: status, challenge,
-        recommendedNextAction: 'The site reported the answer as wrong. Probe again, capture the fresh challenge and choose from its new tiles; do not replay the same clicks.' };
+        recommendedNextAction: 'The site reported the answer as wrong. Probe again, capture the fresh challenge and choose from its new tiles; do not replay the same clicks.',
+        handoff: agentHandoff(['browser_captcha_probe', 'browser_captcha_capture'], { tabId: args.tabId },
+          'The site rejected the answer. The bridge reports the observed verdict and does not replay the same clicks; the caller decides how to proceed.',
+          { phase, verification: status }) };
     }
     return { status: 'uncertain', found: true, dispatched: true, retryable: false, requiresObservation: true,
       reason: 'captcha_outcome_not_observed', clicks: click.clicks, submit, verification: status ?? null, challenge,
-      recommendedNextAction: 'The answer was submitted but neither success, a new round nor an error was observed before the deadline. Re-observe the page; do not submit again automatically.' };
+      recommendedNextAction: 'The answer was submitted but neither success, a new round nor an error was observed before the deadline. Re-observe the page; do not submit again automatically.',
+      handoff: agentHandoff(['browser_observe', 'browser_captcha_probe'], { tabId: args.tabId },
+        'The answer was submitted but no verdict was observed. The bridge will not claim success or submit again; continue the original flow with a fresh observation.',
+        { reason: 'captcha_outcome_not_observed', verification: status ?? null }) };
   }
   if (name === 'browser_navigate') {
     if (!(await commandStillActive())) return { status: 'waiting', retryable: true, reason: 'bridge_command_cancelled_or_disconnected', dispatched: false, nextPollTool: 'browser_health' };

@@ -367,6 +367,14 @@ when you are done with it.
   interactiveOnly keeps just actionable roles. A node is not a handle: find the
   element with browser_find_element using its role and name; backendNodeId is for
   diagnosis only.
+- browser_interaction_context is a read-only snapshot of the user browser's real
+  observable signals: visibility/focus, viewport/screen geometry, navigator
+  values (including webdriver), UA-CH brands, timezone, connection, media
+  preferences, focused element and optionally frames. Nothing is written,
+  randomised or spoofed; cross-origin frames are reported inaccessible rather
+  than guessed. Use it before deciding how to proceed on a page that resists
+  automation. Its `handoff.blocking:false` and `decisionOwner:"calling agent"`
+  are explicit: the bridge supplies evidence, the agent owns the decision.
 - browser_drag takes fromRef plus toRef or toX/toY, with mode "auto", "html5",
   "mouse" or "synthetic". A native draggable element is supposed to need
   Input.setInterceptDrags plus dispatchDragEvent, and canvas or pointer-based
@@ -397,7 +405,11 @@ when you are done with it.
   match is weaker than asked; read confidence, margin, images and observations
   before lowering it. Use probe first to check found/piece/background; if the
   container is visible but the pair cannot be resolved, switch to
-  browser_screenshot and the visual/coordinate route.
+  browser_screenshot and the visual/coordinate route. 0.57.0: every stopped,
+  unsupported, uncertain or assist branch also carries a structured `handoff`
+  (`blocking:false`, `decisionOwner:"calling agent"`, `nextTool(s)`, `args`,
+  `rationale`, evidence), so this tool never becomes the reason an agent task
+  stalls; the caller decides how to continue.
 - browser_captcha_probe reads a character or image-grid challenge across every
   accessible frame and returns per-frame kind/provider/token plus the parent
   page's iframe inventory (srcPath, title, rect). Every ref carries @frameN, so

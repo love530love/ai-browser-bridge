@@ -1,3 +1,28 @@
+## 0.57.0 — 2026-12-03（**真实信号自检 + 结构化不阻滞 handoff（153 工具）**）
+
+触发：用户明确纠正边界归属——「禁区和边界是由接入的 agent 认定的，不归我们项目管」「设备和身份信号等一定要是用户真实的」「不能因为我们导致用户任务受阻」「多给接入的 agent 返回但千万不能发生阻滞」。本轮按此口径把桥定位为**能力基座 + 证据出口**，不再替接入 agent 做安全判断。
+
+### 实现
+
+- **新增 `browser_interaction_context`（只读，工具数 152 → 153）**：从当前真实文档读取 `visibilityState`/`hasFocus`、视口与屏幕几何、DPR、`navigator` UA/platform/languages/hardwareConcurrency/deviceMemory/maxTouchPoints/webdriver、UA-CH brands、时区、连接、媒体偏好、焦点元素（只回值长度，不回值）与可选 frame 清单；跨域 frame 标 `accessible:false`，不猜内容。未知值保留 `null`。
+- **明确真实性契约**：`authenticity.fabricated:false` / `modifiedByBridge:false`，说明这些是用户浏览器当前可观测信号，不等于物理硬件身份证明；桥不伪造、不随机化、不改写设备/身份信号，也不把页面可观测值包装成风险结论。
+- **结构化 handoff 覆盖滑块与验证码停止分支**：`blocking:false`、`decisionOwner:"calling agent"`、`nextTool(s)`、`args`、`rationale`、`evidence`；`recommendedNextAction` 保留兼容。滑块覆盖 not_found、parts_not_found、piece_is_control、images_unreadable、confidence_below_requirement、assist、drag_not_dispatched、outcome_not_observed、failed_after_attempts；验证码覆盖 not_found/stale、token_changed、click_not_observed、next_round、rejected、outcome_not_observed。
+- **文档口径重写**：`docs/HUMAN-INTERACTION-PROFILE.md` 与 README/SKILL 改为「桥负责能力、证据与可接续下一步；安全/风控边界由接入 agent 判断；桥本身不造成阻滞」。0.56.0 段里的旧边界表述保留为历史记录，不再代表当前立场。
+
+### 验收
+
+- 新增 `test/interaction-context.test.js` 5 项（vm 跑真实 `pageOperation`）：真实信号读取、隐藏文档与 webdriver 提示、跨域 frame 不猜测、工具注册/索引/worker 接线、结构化 handoff 契约。
+- 定向回归：humanize 7 项 + interaction-context 5 项 + slider-capture 6 项 + slider-verification 13 项 = **31/31**。
+- 全量回归：**1186 pass / 0 fail / 3 cancelled**（1189 项；取消的 3 项是 `test/local-model.test.js` 既有的 `cancelledByParent`，父测试「a slow endpoint is aborted at the budget」在事件循环耗尽时仍挂起的定时器，与本轮改动无交集；单独重跑该文件复现同一 9/0/3）。
+- 工具数 153；`validateCall` 接受 `{tabId}` 与 `{tabId,includeFrames:true}`，拒绝缺少 tabId 与未知字段。
+
+### 部署
+
+- `restart-service-when-idle --apply` → intent `a279f6ac-5c3f-4496-bd30-08b0a028c747`，pid 85380 → **72804**，`serviceVersion:"0.57.0"`、`deploymentStale:false`、buildId `daec335c7ab25036d72325cab4490f612f5c805f243df59e248af4e5bc2fb8b7` 与磁盘一致。
+- 扩展按 `hostId: h-0b47a521c4384e90beb4` 两次 `chrome.runtime.reload`（第二次带回传 tabId 与焦点标签截断修正）：均 `verification:verified`、`focusRequired:false`、前台未动；最终 session `57adbb9f-c42f-4040-a266-81e837b4b68f`，`extensionVersion:"0.57.0"`。第二次重启预检返回 `not_needed`（只改扩展/测试，服务 buildId 不变），符合预期。
+- `doctor` **13/13**，`tools-schema.count:153`；真实标签 `663198455` 上 `browser_interaction_context` 实跑返回 `status:"ok"`、`tabId:663198455`、`webdriver:false`、`timezone:"Asia/Shanghai"`、DPR 1.5，隐藏文档与 reduced-motion 提示如实给出。
+- 单次只读 heartbeat（cycleId `44a3d350-1e6d-4e88-82f2-48f6a554eaed`，`--no-remediate`）`verdict:"critical"` 仅因既有 `host_lost`（`h-b76b872f85d347a49e00`，`report_only`）；服务版本、buildId 与扩展版本均一致，`active:0`、`queued:0`、该 host 错误/不确定命令均为 0。
+
 ## 0.56.0 — 2026-12-03（**交互拟人化 `humanize`：逐字符输入 / 缓动滚动 / 节奏拖动（152 工具，无新增工具）**）
 
 触发：用户要求「着重解决过风控，完全拟人，替代人类操作」。按「能力由桥提供、用在哪由接入 agent 决定」的口径落地：桥只做**交互质量**这一层，不做设备/身份伪造。逐行核对发现三处最明显的自动化痕迹——`browser_fill` 一次 tick 写完整段文本、`browser_scroll` 用 `behavior:'instant'` 瞬时跳变、CDP 拖拽按 `step/totalSteps` 线性匀速。
