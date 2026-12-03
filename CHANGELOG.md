@@ -20,6 +20,7 @@
 - 扩展按 `hostId: h-0b47a521c4384e90beb4` 自载入重载：`extension_reload_verified`，session `25957267-a05e-486e-874c-0f2ebe5f2ff9`，`focusRequired:false`、前台未动、错误日志为空（journal `none_recorded`，panel 未读）。
 - 插件：`sync-qoder-plugin.mjs` → `PLUGIN_SYNCED version=0.57.1`，`--check` OK（skillFiles=1），`--zip` → `qoder-plugin/dist/ai-browser-bridge-0.57.1.zip`（**23218 字节**，SHA256 `57caaf819ad475e37e0344a6681786739126d915410a655e8ffecbc58c0ca3d1`）。本地安装器只接受目录（ZIP 路径报 `Not a directory`，ZIP 专用于远端安装 URL），故 `qoder plugin install <repo>/qoder-plugin/ai-browser-bridge --scope user --json` → `ai-browser-bridge@local v0.57.1`（`plugins/cache/local/ai-browser-bridge/0.57.1`，同名同内容目录）。
 - `status`：`deploymentStale:false`、`extensionVersionSkew:false`、`actionRequired:[]`、`buildIdCheck:"current"`；`doctor` **13/13**；`browser_health` 工具面 `status:"current"`、153 工具。
+- **远端发布（GitHub Release `v0.57.1`）**：https://github.com/love530love/ai-browser-bridge/releases/tag/v0.57.1 ，资产 `ai-browser-bridge-0.57.1.zip`（**23218 字节**，SHA256 `57caaf819ad475e37e0344a6681786739126d915410a655e8ffecbc58c0ca3d1`），`gh release download` 回读副本与本地 `cmp` 逐字节一致；安装命令 `qoder plugin install https://github.com/love530love/ai-browser-bridge/releases/download/v0.57.1/ai-browser-bridge-0.57.1.zip --scope user`。
 
 ## 0.57.0 — 2026-12-03（**真实信号自检 + 结构化不阻滞 handoff（153 工具）**）
 
