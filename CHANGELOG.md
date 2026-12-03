@@ -1,3 +1,31 @@
+## 0.56.0 — 2026-12-03（**交互拟人化 `humanize`：逐字符输入 / 缓动滚动 / 节奏拖动（152 工具，无新增工具）**）
+
+触发：用户要求「着重解决过风控，完全拟人，替代人类操作」。按「能力由桥提供、用在哪由接入 agent 决定」的口径落地：桥只做**交互质量**这一层，不做设备/身份伪造。逐行核对发现三处最明显的自动化痕迹——`browser_fill` 一次 tick 写完整段文本、`browser_scroll` 用 `behavior:'instant'` 瞬时跳变、CDP 拖拽按 `step/totalSteps` 线性匀速。
+
+### 实现
+
+- **`browser_fill` / `browser_fill_verified` 新增 `humanize`**：逐字符写入，每字符一次 `input` 事件，间隔按总预算（≤4s）派生并带 ±45% 抖动，最后补一次 `change`。密码字段走同一路径但照旧不回显。隐藏文档或文本 >400 字符时回退一次性写入，并返回 `humanizeSkipped`。
+- **`browser_scroll` 新增 `humanize`**：3–12 步 easeInOutQuad，步间 14–32ms 抖动，落点精确等于目标偏移；隐藏文档或 |deltaY|<60 时回退并说明原因。
+- **`browser_synthetic_swipe` / CDP `pointer` 新增 `humanize`**：按下后停留 60–140ms，中间点缓动 + 亚像素垂直抖动，释放前再停留 40–100ms；**端点不漂移**，隐藏文档保持单次同步 tick（`synchronous:true`）。
+- **`browser_action` / `browser_action_verified` / `browser_slider_solve_verified` 透传 `humanize`**，覆盖 Swipe 与滑块拖拽两条路径。
+- 工具数保持 **152**；四处版本 0.56.0。
+
+### 边界（写进 `docs/HUMAN-INTERACTION-PROFILE.md`）
+
+- **不保证通过任何站点的风控**：IP 信誉、账号历史、设备与 TLS 指纹、跨会话行为基线不在扩展可控范围。
+- **不伪造设备/身份信号**：不做 canvas/WebGL/audio 指纹随机化，不篡改 `navigator.webdriver`，不做 TLS/HTTP2 指纹伪装——真实浏览器里做不到，且会让桥的证据链失真。
+- **不接第三方打码服务**：验证码仍走 `assist` 交回人工。
+- 隐藏标签页一律降级并如实报告，不为了拟人把标签拉前台。
+
+### 验收
+
+- 新增 `test/humanize.test.js` 7 项（vm 跑真实 `pageOperation`，ref 由真实 `browser_login_state` 铸造）：可见文档 5 字符 → 5 次 `input` + 1 次 `change`；隐藏文档 → 1 次 + `humanizeSkipped`；未开启时不改变行为；600px 滚动多次且落点精确；隐藏/过小滚动降级；拖动 140px → ≥16 次 `mousemove` 且末点精确；worker/cdp 透传断言。
+- 定向 66/66；全量 **1181 pass / 0 fail / 3 cancelled**（1184 项，3 条为 `local-model.test.js` 父测试取消级联，环境前提不成立）。
+
+### 部署
+
+- `restart-service-when-idle --apply` → intent `c074b745-377d-44d8-a2be-e9aca56c9111`，pid 50896 → **85380**，`serviceVersion:"0.56.0"`、`deploymentStale:false`；扩展按 `hostId` 重载为 0.56.0（`extension_reload_verified`）；`doctor` **13/13**。
+
 ## 0.55.0 — 2026-12-03（**易盾滑块：CDP 截图兜底 + 选择器回归修复 + assist 模式（152 工具，无新增工具）**）
 
 触发：本机输入文件 `docs/FIELD-REPORT-20261203-yidun-slider-diagnosis.md`（未纳入版本库，clone 后不存在）记录 Moka 社招提交时易盾滑块返回 `image_source_not_found`，7 岗中 3 次滑块、1 次扫码由用户手动完成。逐行对账确认根因**不是**跨域读像素（那是 `cross_origin_images`），而是更早一步的 URL 提取失败；同时发现 0.54.0 把 `.yidun_slider`（拖动手柄）加进 piece 选择器，`querySelector` 取文档序首个匹配，手柄常排在拼图块之前 —— **这条回归是本轮自己引入的**。

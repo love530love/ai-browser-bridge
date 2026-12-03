@@ -3324,8 +3324,34 @@ export async function pageOperation(name, args, allowedOrigins, allSites = false
   }
   if (name === 'browser_scroll') {
     if (!Number.isInteger(args.deltaY) || Math.abs(args.deltaY) > 5000) throw new Error('Invalid scroll');
+    // 0.56.0: humanize scrolls in eased steps instead of one instant jump. Same
+    // two honest limits as fill: a hidden document throttles timers, and a tiny
+    // delta has nothing to ease.
+    const wantsHuman = args.humanize === true;
+    let humanizeSkipped = null;
+    if (wantsHuman) {
+      if (document.visibilityState !== 'visible') humanizeSkipped = 'hidden_document';
+      else if (Math.abs(args.deltaY) < 60) humanizeSkipped = 'delta_too_small';
+    }
+    if (wantsHuman && !humanizeSkipped) {
+      const startY = window.scrollY;
+      const steps = Math.min(12, Math.max(3, Math.round(Math.abs(args.deltaY) / 120)));
+      let currentY = startY;
+      for (let i = 1; i <= steps; i++) {
+        const t = i / steps;
+        // easeInOutQuad: slow at both ends, which is what a wheel gesture looks like.
+        const eased = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+        const desired = Math.round(startY + args.deltaY * eased);
+        if (desired !== currentY) {
+          window.scrollBy({ top: desired - currentY, behavior: 'instant' });
+          currentY = desired;
+        }
+        await new Promise(resolve => setTimeout(resolve, Math.round(14 + Math.random() * 18)));
+      }
+      return { scrollX: window.scrollX, scrollY: window.scrollY, humanize: true, humanizeSteps: steps };
+    }
     window.scrollBy({ top: args.deltaY, behavior: 'instant' });
-    return { scrollX: window.scrollX, scrollY: window.scrollY };
+    return { scrollX: window.scrollX, scrollY: window.scrollY, humanize: false, ...(humanizeSkipped ? { humanizeSkipped } : {}) };
   }
   if (name === 'browser_pick') return await pickControl();
   // CNIPA P0-2: antd Upload keeps input[type=file] at display:none, so no ref
@@ -3398,6 +3424,41 @@ export async function pageOperation(name, args, allowedOrigins, allSites = false
     const target = explicit || hit.closest?.('.verify-move-block, [class*="move-block"], [class*="slider"], [class*="slide-verify"]') || hit;
     const covered = Boolean(explicit && hit && hit !== explicit && !explicit.contains(hit));
     const base = { bubbles: true, cancelable: true, composed: true, clientX: startX, clientY: startY, button: 0, buttons: 1, view: window };
+    // 0.56.0: humanize paces the gesture - a short dwell after press, eased
+    // intermediate points with sub-pixel jitter, and a dwell before release.
+    // It is opt-in and only used on a visible document: a hidden document
+    // throttles setTimeout, so the one synchronous tick remains the default and
+    // is the only safe path there.
+    const wantsHuman = args.humanize === true;
+    const humanized = wantsHuman && document.visibilityState === 'visible';
+    const evidence = {
+      requestedStart: { x, y }, deltaPx: Math.round(finishX - startX),
+      snapped, startInsideTarget: inside,
+      hit: hit ? { tag: hit.tagName?.toLowerCase() ?? null, selector: shortSelector(hit) } : null,
+      covered,
+      ...(covered ? { coveredBy: shortSelector(hit), sideEffects: ['events_dispatched_to_target_element_although_start_point_is_covered'] } : {}),
+      target: { tag: target.tagName?.toLowerCase() ?? null, selector: shortSelector(target) }
+    };
+    if (humanized) {
+      const humanSteps = Math.min(24, Math.max(steps, 16));
+      target.dispatchEvent(new MouseEvent('mousedown', base));
+      await new Promise(resolve => setTimeout(resolve, Math.round(60 + Math.random() * 80)));
+      for (let i = 1; i <= humanSteps; i++) {
+        const t = i / humanSteps;
+        const eased = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+        const jitterY = i === humanSteps ? 0 : (Math.random() * 2 - 1) * 1.2;
+        const cx = Math.round(startX + (finishX - startX) * eased);
+        const cy = Math.round(startY + (finishY - startY) * eased + jitterY);
+        target.dispatchEvent(new MouseEvent('mousemove', { ...base, clientX: cx, clientY: cy }));
+        await new Promise(resolve => setTimeout(resolve, Math.round(8 + Math.random() * 14)));
+      }
+      await new Promise(resolve => setTimeout(resolve, Math.round(40 + Math.random() * 60)));
+      target.dispatchEvent(new MouseEvent('mouseup', { ...base, clientX: finishX, clientY: finishY, buttons: 0 }));
+      return {
+        dispatched: true, mechanism: 'synthetic_page_events', trusted: false, synchronous: false, humanized: true,
+        steps: humanSteps, start: { x: startX, y: startY }, end: { x: finishX, y: finishY }, ...evidence
+      };
+    }
     // One synchronous tick is the point: hidden documents throttle setTimeout
     // and never paint, so a sleep-based drag can stop halfway through.
     target.dispatchEvent(new MouseEvent('mousedown', base));
@@ -3408,14 +3469,8 @@ export async function pageOperation(name, args, allowedOrigins, allSites = false
     }
     target.dispatchEvent(new MouseEvent('mouseup', { ...base, clientX: finishX, clientY: finishY, buttons: 0 }));
     return {
-      dispatched: true, mechanism: 'synthetic_page_events', trusted: false, synchronous: true, steps,
-      start: { x: startX, y: startY }, end: { x: finishX, y: finishY },
-      requestedStart: { x, y }, deltaPx: Math.round(finishX - startX),
-      snapped, startInsideTarget: inside,
-      hit: hit ? { tag: hit.tagName?.toLowerCase() ?? null, selector: shortSelector(hit) } : null,
-      covered,
-      ...(covered ? { coveredBy: shortSelector(hit), sideEffects: ['events_dispatched_to_target_element_although_start_point_is_covered'] } : {}),
-      target: { tag: target.tagName?.toLowerCase() ?? null, selector: shortSelector(target) }
+      dispatched: true, mechanism: 'synthetic_page_events', trusted: false, synchronous: true, humanized: false,
+      steps, start: { x: startX, y: startY }, end: { x: finishX, y: finishY }, ...evidence
     };
   }
   // Slider / jigsaw verification: the CNIPA SSO flow put a puzzle before every
@@ -4588,16 +4643,52 @@ export async function pageOperation(name, args, allowedOrigins, allSites = false
   if (name === 'browser_fill') {
     if (typeof args.text !== 'string' || args.text.length > 20000 || el.readOnly) throw new Error('Invalid text or readonly field');
     el.focus();
-    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
-      // secretTarget already proved this is input[type=password] reached through a
-      // fill operation; every other type keeps the original whitelist.
-      if (el instanceof HTMLInputElement && !secretTarget && !['text', 'email', 'search', 'url', 'tel', 'number'].includes(el.type)) throw new Error('Unsupported input type');
-      const proto = el instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
-      Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, args.text);
-    } else if (el.isContentEditable) { el.textContent = args.text; }
-    else throw new Error('Element is not a text field');
-    el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: args.text }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
+    // 0.56.0: humanize writes the value in character-sized steps with jittered
+    // pacing, instead of replacing the whole field in one tick. It is a quality
+    // option the caller turns on - the bridge does not decide where it applies.
+    // Two honest limits are reported rather than hidden: a hidden document
+    // throttles setTimeout (so the one-shot write is used and `humanizeSkipped`
+    // says why), and very long text would exceed the tool budget, so it falls
+    // back to the one-shot write above a bounded length.
+    const wantsHuman = args.humanize === true;
+    let humanizeSkipped = null;
+    if (wantsHuman) {
+      if (document.visibilityState !== 'visible') humanizeSkipped = 'hidden_document';
+      else if (args.text.length > 400) humanizeSkipped = 'text_too_long';
+      else if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el.isContentEditable)) humanizeSkipped = 'not_a_text_field';
+    }
+    const humanizeApplied = wantsHuman && !humanizeSkipped;
+    const writeValue = value => {
+      if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+        const proto = el instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+        Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
+      } else { el.textContent = value; }
+    };
+    let humanizeSteps = 0;
+    if (humanizeApplied) {
+      const text = args.text;
+      // A bounded total budget keeps a long paste from turning into a 30s tool
+      // call; the per-character delay is derived from it and clamped.
+      const budget = Math.min(4000, Math.max(320, text.length * 40));
+      const perChar = Math.max(10, Math.min(90, Math.round(budget / Math.max(1, text.length))));
+      for (let i = 1; i <= text.length; i++) {
+        writeValue(text.slice(0, i));
+        el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text[i - 1] }));
+        humanizeSteps = i;
+        const wait = Math.max(4, Math.round(perChar + (Math.random() * 2 - 1) * perChar * 0.45));
+        await new Promise(resolve => setTimeout(resolve, wait));
+      }
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    } else {
+      if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+        // secretTarget already proved this is input[type=password] reached through a
+        // fill operation; every other type keeps the original whitelist.
+        if (el instanceof HTMLInputElement && !secretTarget && !['text', 'email', 'search', 'url', 'tel', 'number'].includes(el.type)) throw new Error('Unsupported input type');
+      } else if (!el.isContentEditable) throw new Error('Element is not a text field');
+      writeValue(args.text);
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: args.text }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    }
     // A controlled component (React, Vue) applies the new value on a later tick
     // and can either write its own state back over the node or replace the node
     // outright. Reading straight after dispatch therefore measures the DOM
@@ -4650,8 +4741,9 @@ export async function pageOperation(name, args, allowedOrigins, allSites = false
     // elements, so returning the observed value here would reopen exactly the
     // leak those filters exist to close. Length and a boolean are safe: the
     // DevTools UI shows the same two facts for a password input.
-    if (args.secret === true) return { filled: true, secret: true, characters: args.text.length, valueMatches: observed === args.text, ...persistence, observedLength: null, valueEchoSuppressed: true, dispatchedEvents: ['input', 'change'], applicationStateVerified: false, note: 'Secret fill: the value was written but deliberately not echoed back. Only its length and a boolean match are reported, because the other read paths in this bridge filter sensitive elements and an echoing fill would bypass that. persisted is measured after a render settle, not immediately, so a framework that reverted the value is reported as persisted:false. Application acceptance still requires observation.' };
-    return { filled: true, characters: args.text.length, valueMatches: observed === args.text, ...persistence, dispatchedEvents: ['input', 'change'], applicationStateVerified: false, note: 'persisted is measured after the page had a chance to re-render, so persisted:false means the value did not survive a framework render. Application acceptance still requires observation. Clearing a search field does not necessarily exit search mode; inspect the clear control or use browser_key with Escape if supported by the site.' };
+    const humanize = { humanize: humanizeApplied, humanizeSteps, ...(humanizeSkipped ? { humanizeSkipped } : {}) };
+    if (args.secret === true) return { filled: true, secret: true, characters: args.text.length, valueMatches: observed === args.text, ...persistence, ...humanize, observedLength: null, valueEchoSuppressed: true, dispatchedEvents: ['input', 'change'], applicationStateVerified: false, note: 'Secret fill: the value was written but deliberately not echoed back. Only its length and a boolean match are reported, because the other read paths in this bridge filter sensitive elements and an echoing fill would bypass that. persisted is measured after a render settle, not immediately, so a framework that reverted the value is reported as persisted:false. Application acceptance still requires observation.' };
+    return { filled: true, characters: args.text.length, valueMatches: observed === args.text, ...persistence, ...humanize, dispatchedEvents: ['input', 'change'], applicationStateVerified: false, note: 'persisted is measured after the page had a chance to re-render, so persisted:false means the value did not survive a framework render. Application acceptance still requires observation. Clearing a search field does not necessarily exit search mode; inspect the clear control or use browser_key with Escape if supported by the site.' };
   }
   if (name === 'browser_fill_verified') {
     const changeBaseline = changeSnapshot();

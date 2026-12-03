@@ -1456,7 +1456,7 @@ async function execute(name, args, commandContext = { socket, epoch: connectionE
       };
       let synthetic;
       try {
-        synthetic = await page('browser_synthetic_swipe', { ...point, steps: args.steps });
+        synthetic = await page('browser_synthetic_swipe', { ...point, steps: args.steps, humanize: args.humanize === true });
       } finally {
         await page('browser_validate_coordinate', { ...args, consume: true }).catch(() => {});
       }
@@ -1483,6 +1483,7 @@ async function execute(name, args, commandContext = { socket, epoch: connectionE
       try {
         pointerResult = await pointer(send, { ...point, action: { Tap: 'click', 'Double Tap': 'double', 'Long Press': 'long', Hover: 'hover', Swipe: 'drag' }[args.action],
           steps: args.steps,
+          humanize: args.humanize === true,
           beforeMove: async () => {
             const state = await pointerForeground({ invalidateCoordinate: true, requireForeground: args.requireForeground === true });
             if (!state.ready) { coordinateResult = state.result; return false; }
@@ -1703,7 +1704,7 @@ async function execute(name, args, commandContext = { socket, epoch: connectionE
         try {
           const pointerResult = await guarded(send => pointer(send, {
             x: solved.start.x, y: solved.start.y, endX: solved.end.x, endY: solved.end.y,
-            action: 'drag', steps: dragSteps
+            action: 'drag', steps: dragSteps, humanize: args.humanize === true
           }));
           drag = {
             dispatched: pointerResult.completed !== false,
@@ -1726,6 +1727,7 @@ async function execute(name, args, commandContext = { socket, epoch: connectionE
           ...frameArg,
           x: solved.start.x, y: solved.start.y, endX: solved.end.x, endY: solved.end.y,
           steps: dragSteps,
+          humanize: args.humanize === true,
           selector: solved.pieceSelector
         });
       }

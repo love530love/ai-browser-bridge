@@ -22,10 +22,20 @@ const pageReleaseExpression = (x, y) => `(() => {
   return { tag: target.tagName || null };
 })()`;
 
-export async function pointer(send, { x, y, action = 'click', endX, endY, beforeMove, beforePress, steps, releaseWatchdogMs = 6000 }) {
+export async function pointer(send, { x, y, action = 'click', endX, endY, beforeMove, beforePress, steps, releaseWatchdogMs = 6000, humanize = false }) {
   const button = action === 'right' ? 'right' : 'left';
   if (beforeMove && !(await beforeMove())) return { completed: false, released: false, release: null };
-  const totalSteps = action === 'drag' ? Math.min(24, Math.max(2, Math.trunc(Number(steps)) || 8)) : 1;
+  // 0.56.0: humanize changes the SHAPE of the gesture, not the endpoint: eased
+  // intermediate points, sub-pixel perpendicular jitter, a dwell after press and
+  // before release. The final coordinate is exact, so a caller's computed delta
+  // is preserved. Default stays linear so existing behaviour and tests do not
+  // change silently.
+  const eased = t => (humanize ? (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2) : t);
+  const dwell = async (base, spread) => {
+    if (!humanize) return;
+    await new Promise(resolve => setTimeout(resolve, Math.round(base + Math.random() * spread)));
+  };
+  const totalSteps = action === 'drag' ? Math.min(24, Math.max(2, Math.trunc(Number(steps)) || (humanize ? 18 : 8))) : 1;
   let pressed = false, cancelled = false, aborted = false;
   let lastX = x, lastY = y, releaseInfo = null, watchdog = null;
   const release = async reason => {
@@ -63,11 +73,17 @@ export async function pointer(send, { x, y, action = 'click', endX, endY, before
       // on the last known coordinate from an independent CDP call.
       watchdog = setTimeout(() => { void release('watchdog'); }, Math.max(1000, Number(releaseWatchdogMs) || 6000));
       if (action === 'long') await new Promise(resolve => setTimeout(resolve, 600));
-      if (action === 'drag') for (let step = 1; step <= totalSteps; step++) {
-        if (cancelled) break;
-        lastX = x + (endX - x) * step / totalSteps;
-        lastY = y + (endY - y) * step / totalSteps;
-        await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: lastX, y: lastY, button, buttons: 1 });
+      if (action === 'drag') {
+        await dwell(60, 80);
+        for (let step = 1; step <= totalSteps; step++) {
+          if (cancelled) break;
+          const t = eased(step / totalSteps);
+          lastX = x + (endX - x) * t;
+          lastY = y + (endY - y) * t + (humanize && step < totalSteps ? (Math.random() * 2 - 1) * 1.2 : 0);
+          await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: lastX, y: lastY, button, buttons: 1 });
+          await dwell(6, 10);
+        }
+        await dwell(40, 60);
       }
       if (!cancelled) {
         await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: action === 'drag' ? lastX : x, y: action === 'drag' ? lastY : y, button, buttons: 0, clickCount: i });
