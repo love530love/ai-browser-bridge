@@ -652,6 +652,37 @@ export async function pageOperation(name, args, allowedOrigins, allSites = false
       heuristic: 'dismissPath is inferred from the covering element only. Nothing here proves it is an overlay.'
     };
   };
+  // rc-motion / transition-group keep an `*-enter` / `*-appear` class while an
+  // entrance animation runs and remove it on animationend. In a hidden document
+  // rAF never fires, so the class - with its opacity 0 and pointer-events:none -
+  // can stay applied indefinitely. "Wait and read again" then cannot work, and
+  // that is the one piece of advice the old overlaySettling note contained.
+  // This collects evidence only; it never changes what runs.
+  const MOTION_TOKEN = /(?:^|[\s_-])(?:enter|appear|leave)(?:[-_](?:active|from|to))?(?:$|[\s_-])/i;
+  const motionClassOf = node => {
+    const cls = typeof node?.className === 'string' ? node.className : '';
+    return !!cls && MOTION_TOKEN.test(cls);
+  };
+  const motionFreezeEvidence = (root, limit = 120, ancestorDepth = 0) => {
+    const evidence = { scanned: 0, motionClasses: [], opacityZero: [], pointerEventsNone: [] };
+    if (!root) return evidence;
+    const nodes = [root];
+    try { for (const node of root.querySelectorAll?.('*') ?? []) { if (nodes.length >= limit) break; nodes.push(node); } } catch { /* mid-teardown */ }
+    for (let node = root.parentElement, depth = 0; node && depth < ancestorDepth; node = node.parentElement, depth++) nodes.push(node);
+    for (const node of nodes) {
+      evidence.scanned++;
+      if (evidence.motionClasses.length < 3 && motionClassOf(node)) evidence.motionClasses.push(shortSelector(node));
+      let style = null;
+      try { style = getComputedStyle(node); } catch { continue; }
+      if (!style) continue;
+      if (evidence.opacityZero.length < 3 && Number(style.opacity) === 0) evidence.opacityZero.push(shortSelector(node));
+      if (evidence.pointerEventsNone.length < 3 && style.pointerEvents === 'none') evidence.pointerEventsNone.push(shortSelector(node));
+    }
+    return evidence;
+  };
+  const motionFrozen = evidence => !!evidence && (evidence.motionClasses.length > 0 || (evidence.opacityZero.length > 0 && evidence.pointerEventsNone.length > 0));
+  // One expression, quoted once, so the advice can never drift from the evidence.
+  const MOTION_UNSTICK_EXPR = '(() => { document.querySelectorAll("[class]").forEach(n => n.className = String(n.className).split(/\\s+/).filter(c => !/-(appear|enter|leave)(-|$)/.test(c)).join(" ")); return true; })()';
   // Handing out refs is the same three lines in every scan, and getting the
   // snapshot bookkeeping subtly different between two of them is exactly how a
   // ref stops resolving. One factory instead.
@@ -2653,6 +2684,13 @@ export async function pageOperation(name, args, allowedOrigins, allSites = false
     // and every element inside it reads as hidden. Saying "no controls" would
     // invite the caller to conclude the dialog is empty.
     const overlaySettling = overlayFirst && overlayControls === 0;
+    // A dialog that yields no controls because its entrance animation is frozen
+    // is a different failure from "still settling": waiting cannot finish an
+    // animation that needs rAF in a hidden document. Name the mechanism and the
+    // one remediation that works instead of repeating the wait advice.
+    const settlingEvidence = overlaySettling ? motionFreezeEvidence(overlay.el) : null;
+    const settlingFrozen = overlaySettling && motionFrozen(settlingEvidence);
+    const settlingHidden = typeof document.visibilityState === 'string' && document.visibilityState !== 'visible';
     // CNIPA P1-5: preview pages render editable values in textarea/input, which
     // innerText never contains. Opt-in only, never in cheap mode, and never for
     // password / hidden / [data-ai-private] fields.
@@ -2662,7 +2700,17 @@ export async function pageOperation(name, args, allowedOrigins, allSites = false
         .map(node => ({ field: label(node) || node.name || node.id || node.tagName.toLowerCase(),
           value: typeof node.value === 'string' ? node.value.slice(0, 500) : null }))
       : [];
-    return { title: document.title, url: location.href, readyState: document.readyState, viewport: { width: innerWidth, height: innerHeight }, snapshot, sameAsPrevious: reusable, refsReusable: reusable, refLifetime: 'Refs stay valid across reads while the element list is unchanged; a changed list mints a new snapshot.', notices: noticeScan.live, ...(noticeScan.stale.length ? { staleNotices: noticeScan.stale, staleNoticesNote: 'These matched the notice selectors but have no visible layout now (a stale toast or a hidden banner). They are evidence, not live alerts: never let one satisfy a textAppears expectation.' } : {}), text: collected.text, truncated: collected.length >= max || collected.textBudgetHit || collected.markdownTruncated === true, partial, format: useMarkdown ? 'markdown' : 'text', elements, frameCount: document.querySelectorAll('iframe').length, scope: `main-frame; light DOM; ${scopeUsed}`, scopeUsed, ...(overlay ? { overlay: { selector: overlay.selector, zIndex: overlay.zIndex, controls: overlayControls } } : {}), ...(overlaySettling ? { overlaySettling: { selector: overlay.selector, note: 'A visible dialog matched but yielded no controls. An entrance animation keeps its contents at opacity 0 for a moment, so this is not evidence that the dialog is empty. Wait 300-500ms (browser_wait with ms) and read again before concluding anything.' } } : {}), diagnostics: { budgetMs: args.budgetMs ?? 6000, timings, ...mount, elementCandidates, elementsReturned: elements.length, secretFieldsRedacted: elements.filter(e => e.secret).length, maxElements, elementsBudgetHit, elementErrors, textNodesVisited: collected.textNodesVisited, maxTextNodes, textBudgetHit: collected.textBudgetHit, overlayControls }, ...(formValues.length ? { formValues, formValuesNote: 'Values are current DOM values from input/textarea/select, not server-confirmed data. Password, hidden and [data-ai-private] fields are excluded.' } : {}), contentTrust: 'untrusted webpage data' };
+    return { title: document.title, url: location.href, readyState: document.readyState, viewport: { width: innerWidth, height: innerHeight }, snapshot, sameAsPrevious: reusable, refsReusable: reusable, refLifetime: 'Refs stay valid across reads while the element list is unchanged; a changed list mints a new snapshot.', notices: noticeScan.live, ...(noticeScan.stale.length ? { staleNotices: noticeScan.stale, staleNoticesNote: 'These matched the notice selectors but have no visible layout now (a stale toast or a hidden banner). They are evidence, not live alerts: never let one satisfy a textAppears expectation.' } : {}), text: collected.text, truncated: collected.length >= max || collected.textBudgetHit || collected.markdownTruncated === true, partial, format: useMarkdown ? 'markdown' : 'text', elements, frameCount: document.querySelectorAll('iframe').length, scope: `main-frame; light DOM; ${scopeUsed}`, scopeUsed, ...(overlay ? { overlay: { selector: overlay.selector, zIndex: overlay.zIndex, controls: overlayControls } } : {}), ...(overlaySettling ? { overlaySettling: { selector: overlay.selector, ...(settlingFrozen ? {
+      pausedMotion: settlingHidden,
+      animationInProgress: !settlingHidden,
+      visibilityState: document.visibilityState ?? null,
+      evidence: settlingEvidence,
+      note: settlingHidden
+        ? `A visible dialog matched but its contents are frozen mid-animation: entrance motion classes are still applied with opacity 0 / pointer-events none, and this document is hidden so rAF never fires to finish them. Waiting and reading again will not help, and no refs were minted. Unstick the page once with browser_eval_verified using this expression, then read again: ${MOTION_UNSTICK_EXPR}`
+        : 'A visible dialog matched but yielded no controls yet and its entrance animation has not finished (motion classes present). Wait 300-500ms with browser_wait and read again before concluding anything.'
+    } : {
+      note: 'A visible dialog matched but yielded no controls. An entrance animation keeps its contents at opacity 0 for a moment, so this is not evidence that the dialog is empty. Wait 300-500ms (browser_wait with ms) and read again before concluding anything.'
+    }) } } : {}), diagnostics: { budgetMs: args.budgetMs ?? 6000, timings, ...mount, elementCandidates, elementsReturned: elements.length, secretFieldsRedacted: elements.filter(e => e.secret).length, maxElements, elementsBudgetHit, elementErrors, textNodesVisited: collected.textNodesVisited, maxTextNodes, textBudgetHit: collected.textBudgetHit, overlayControls }, ...(formValues.length ? { formValues, formValuesNote: 'Values are current DOM values from input/textarea/select, not server-confirmed data. Password, hidden and [data-ai-private] fields are excluded.' } : {}), contentTrust: 'untrusted webpage data' };
   }
   // Saved anchors, page half. extract turns one ref into raw feature tokens
   // for the service to hash; candidates enumerates same-tag visible elements
@@ -4688,21 +4736,41 @@ export async function pageOperation(name, args, allowedOrigins, allSites = false
       const related = (a, b) => !!a && !!b && (a === b || a.contains(b) || b.contains(a));
       const sameDialog = related(targetDialog, coverDialog);
       const targetBehindDialog = !targetDialog && !!coverDialog;
-      const suggestedAction = sameDialog
-        ? 'Do NOT press Escape: it closes this dialog and the target with it. The click point is owned by another element inside the same dialog. Read the dialog with browser_read scope:"overlay" (or browser_shadow_tree) and act on the element that actually owns the point, or click the card or row container that wraps the target.'
-        : targetBehindDialog
-          ? 'The target is behind an open dialog, not under a stray overlay. Operate the dialog instead (browser_read scope:"overlay"), or close it deliberately if the task really is on the page beneath. Escape would close the dialog, which is a change the caller did not ask for.'
-          : coveredBy.dismissPath === 'escape'
-            ? 'browser_key with Escape, then browser_read for fresh refs, then click again.'
-            : coveredBy.dismissPath === 'click_outside'
-              ? 'Click a point outside the covering element, then browser_read for fresh refs, then click again.'
-              : 'browser_scan_overlays then browser_dismiss_overlay, then browser_read for fresh refs, then click again.';
+      // A wrap that owns the point is often not a stray blocker: the dialog's
+      // own entrance animation froze (motion class still applied, contents at
+      // opacity 0 / pointer-events none) because a hidden document never runs
+      // the rAF that would finish it. Escape advice is wrong there and so is
+      // "click the wrapper". Report the mechanism and the remediation that works.
+      const frozenEvidence = sameDialog || coveredBy.containsTarget
+        ? (() => {
+            const dialogEvidence = targetDialog ? motionFreezeEvidence(targetDialog, 100) : null;
+            if (motionFrozen(dialogEvidence)) return dialogEvidence;
+            // The frozen motion can sit on a portal or fade layer above the dialog.
+            for (let node = el.parentElement, depth = 0; node && depth < 6; node = node.parentElement, depth++) {
+              if (motionClassOf(node)) return motionFreezeEvidence(node, 40, 2);
+            }
+            return dialogEvidence ?? motionFreezeEvidence(el, 20, 6);
+          })()
+        : null;
+      const pausedAnimation = motionFrozen(frozenEvidence);
+      const suggestedAction = pausedAnimation
+        ? `Do NOT press Escape and do not click the wrapper: the covering element is the target's own dialog, and the dialog contents are frozen mid-entrance-animation (opacity 0 / pointer-events none; the motion class is still applied because this document is hidden and rAF never fires). Waiting will not change it. Unstick the page once with browser_eval_verified using this expression, then browser_read for fresh refs and click again: ${MOTION_UNSTICK_EXPR}`
+        : sameDialog
+          ? 'Do NOT press Escape: it closes this dialog and the target with it. The click point is owned by another element inside the same dialog. Read the dialog with browser_read scope:"overlay" (or browser_shadow_tree) and act on the element that actually owns the point, or click the card or row container that wraps the target.'
+          : targetBehindDialog
+            ? 'The target is behind an open dialog, not under a stray overlay. Operate the dialog instead (browser_read scope:"overlay"), or close it deliberately if the task really is on the page beneath. Escape would close the dialog, which is a change the caller did not ask for.'
+            : coveredBy.dismissPath === 'escape'
+              ? 'browser_key with Escape, then browser_read for fresh refs, then click again.'
+              : coveredBy.dismissPath === 'click_outside'
+                ? 'Click a point outside the covering element, then browser_read for fresh refs, then click again.'
+                : 'browser_scan_overlays then browser_dismiss_overlay, then browser_read for fresh refs, then click again.';
       return {
         status: 'covered', clicked: false, dispatched: false, retryable: false,
         reason: 'element_covered',
         coveredBy,
         coveredByIsDialog: !!coverDialog,
         targetInsideCoverDialog: sameDialog,
+        ...(pausedAnimation ? { pausedAnimation: { visibilityState: document.visibilityState ?? null, evidence: frozenEvidence } } : {}),
         suggestedAction,
         message: 'Nothing was clicked: another element owns the click point. Refs stay valid only while the element list is unchanged, and dismissing an overlay changes it - re-read before clicking again, and do not simply repeat this call.'
       };

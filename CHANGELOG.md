@@ -1,3 +1,27 @@
+## 0.57.2 — 2026-12-03（**暂停动画诊断：overlaySettling/pausedAnimation 点明冻结场景并给出可用解锁式（153 工具，无新增工具）**）
+
+触发：后台优先实操暴露两条互相矛盾的错误建议。① 隐藏（最小化/遮挡）标签页里 antd/rc-motion 入场动画冻结在 `opacity:0`：`requestAnimationFrame` 不触发，`*-enter`/`*-appear` 类永不摘除，`browser_read` 只回 `overlaySettling` 并建议「等 300-500ms」，但等待永远无效。② `browser_click` 对「遮挡者是目标自己所在弹窗的 wrap（`div.ant-modal-wrap`、`targetInsideCoverDialog:true`）」回 `element_covered`，建议先 `browser_read` 弹窗，而弹窗内容因冻结动画读出来是空的，闭环失败。
+
+### 修复
+
+- **只读诊断（`extension/page.js` 共享辅助 + `browser_read`）**：新增 `motionClassOf`/`motionFreezeEvidence`/`motionFrozen`（扫描目标子树与最多 6 层祖先，收集 `*-enter/*-appear/*-leave` 类、`opacity:0`、`pointer-events:none` 证据，每类截断 3 条）。`overlaySettling` 在检测到冻结证据时改为携带 `pausedMotion`（文档不可见）、`animationInProgress`（文档可见）、`visibilityState`、`evidence` 与准确 `note`：隐藏文档明确「等待无济于事，rAF 不会触发」，给出 `browser_eval_verified` 剥离冻结动画类的表达式；可见文档保持原「等 300-500ms」建议；无法证实的空弹窗保持原提示（«不是空弹窗的证据»）。
+- **`browser_click` 遮挡回执**：`targetInsideCoverDialog` 且检测到冻结证据时新增 `pausedAnimation:{visibilityState,evidence}`，`suggestedAction` 改为「不要按 Escape、不要点 wrap：这是入场动画冻结，不是真实遮挡——先用 `browser_eval_verified` 运行解锁表达式，再 `browser_read` 取新 ref 后重试点击」，表达式同时出现在回执中。无冻结证据时保持原 `browser_read` 路线。
+- **服务层 `nextStep`（`src/next-step.js`）**：新增 `MOTION_UNSTICK_EXPRESSION` 与 `MOTION_UNSTICK_STEP(tabId, why)`（`kind:"diagnose"`，`browser_eval_verified`，`expect:{anyChange:true}`）。`overlay_settling` 规则在 `overlaySettling.pausedMotion` 时改走解锁式而非 `browser_wait`；`element_covered` 规则在 `pausedAnimation` 时改走解锁式而非弹窗读取。
+- **`src/tools.js`**：`browser_read` 描述补充 `overlaySettling` 可能携带 `pausedMotion`，冻结动画应使用回执中的 `browser_eval_verified` 表达式解锁，等待无效（保留 `/overlaySettling/` 契约断言）。
+
+### 验收
+
+- 新增 `test/paused-motion.test.js` 共 7 项（vm 跑真实 `pageOperation`，antd 结构 wrap > modal > content > button）：隐藏文档冻结 → `overlaySettling.pausedMotion:true` + 准确 note；可见文档动画中 → `animationInProgress:true` 保持等待建议；无冻结证据的空弹窗 → 原提示不变；冻结 wrap 遮挡的点击 → `pausedAnimation` + 解锁建议（ref 播种指纹一致）；无冻结证据的 `targetInsideCoverDialog` → 原 `browser_read` 建议；两条 `nextStepFor` 断言（`overlay_settling`/`element_covered`）均路由到 `browser_eval_verified` 且参数通过目标工具 schema。
+- 定向回归：paused-motion 7 项 + next-step + field-report-030（29 项）+ read-markdown + upload-verified-targets + anychange-verification 共 **68/68**；全量 `npm test` **1200 pass / 0 fail / 0 cancelled**（基线 1193 + 新增 7）。
+
+### 部署
+
+- `restart-service-when-idle --apply` → intent `71b78b62-cfc0-4184-aafb-f3bd0f117f2c`，pid 12648 → **99452**，`serviceVersion:"0.57.2"`、`deploymentStale:false`，buildId `e889e9ec9769fff127dedb6b3b53633ca1badc79472255c4a184b59c9771e8ed` 与磁盘一致。
+- 扩展按 `hostId: h-0b47a521c4384e90beb4` 自载入重载：`extension_reload_verified`（`method:"chrome.runtime.reload"`），session `baacd888-9ae1-456a-bb79-74ead621b1cb` → **`4032576c-9e20-4d45-aa7f-4b52f8841567`**，`focusRequired:false`、前台未动、错误日志为空（journal `none_recorded`）。
+- 插件：`sync-qoder-plugin.mjs` → `PLUGIN_SYNCED version=0.57.2`，`--check` OK（skillFiles=1），`--zip` → `qoder-plugin/dist/ai-browser-bridge-0.57.2.zip`（**23218 字节**，SHA256 `06fe2083838fabaf0043b8297bbc2d8f7f5d85a098237d898a9c02e10e07576d`）。本地安装 `qoder plugin install <仓库>/qoder-plugin/ai-browser-bridge --scope user --json` → `ai-browser-bridge@local v0.57.2`（`plugins/cache/local/ai-browser-bridge/0.57.2`）。
+- `status`：`deploymentStale:false`、`extensionVersionSkew:false`、`actionRequired:[]`、`buildIdCheck:"current"`；`doctor` **13/13**。
+- 单次只读 heartbeat（cycleId `5b8aab26-8331-47e5-bbd2-6a7eb01b3c07`，`--no-remediate`）`verdict:"critical"` 仅因既有 `host_lost`（`h-b76b872f85d347a49e00`，report_only）；服务版本、buildId 与扩展版本均一致，`active:0`、`queued:0`。
+
 ## 0.57.1 — 2026-12-03（**验证契约修复：anyChange 可独立成功 + 隐藏文件输入的 ref 上传**）
 
 触发：发布 Qoder 市场条目时的实操暴露两处验证缺陷。① 每个「隐藏标签页里点击后只带 `expect:{anyChange:true}`」的 verified 写入都返回 `uncertain/no_change`，同时回执里 `verification.change.changed:true`、`checks.anyChange:true` 自相矛盾；② `browser_upload_verified` 用 ref 指向 `display:none` 的原生文件输入被 `Element unavailable or protected` 拒绝，而同一元素改用 selector/inputIndex 就能上传。

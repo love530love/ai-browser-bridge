@@ -42,6 +42,18 @@ const DESKTOP_STEP = why => ({
   why
 });
 
+// Must match MOTION_UNSTICK_EXPR in extension/page.js: the page-side note and
+// the service-side step quote the same one-shot remediation.
+const MOTION_UNSTICK_EXPRESSION = '(() => { document.querySelectorAll("[class]").forEach(n => n.className = String(n.className).split(/\\s+/).filter(c => !/-(appear|enter|leave)(-|$)/.test(c)).join(" ")); return true; })()';
+const MOTION_UNSTICK_STEP = (tabId, why) => ({
+  kind: 'diagnose',
+  tool: 'browser_eval_verified',
+  arguments: Number.isInteger(tabId)
+    ? { tabId, expression: MOTION_UNSTICK_EXPRESSION, expect: { anyChange: true } }
+    : { expression: MOTION_UNSTICK_EXPRESSION, expect: { anyChange: true } },
+  why
+});
+
 function reasonOf(result) {
   return typeof result?.reason === 'string' ? result.reason : '';
 }
@@ -165,18 +177,20 @@ const RULES = [
     // closes the target. Measured on a real antd modal, where the old advice
     // (press Escape) would have destroyed the form the caller was filling in.
     step: (r, a) => (r.targetInsideCoverDialog
-      ? {
-        kind: 'diagnose',
-        tool: 'browser_read',
-        arguments: { tabId: a.tabId, scope: 'overlay', mode: 'cheap' },
-        why: 'The click point is owned by another element inside the SAME dialog as the target, so pressing Escape would close the dialog and the target with it. Read the dialog itself: scope "overlay" scans it first and returns refs for the elements that actually own the point.'
-      }
+      ? r.pausedAnimation
+        ? MOTION_UNSTICK_STEP(a.tabId, 'The covering element is the target\'s own dialog, and the dialog contents are frozen mid-entrance-animation: the motion class is still applied with opacity 0 / pointer-events none because a hidden document never runs the rAF that would finish it. Escape or clicking the wrapper cannot reach the target, and waiting changes nothing. Strip the frozen motion classes once, then read the overlay and click the refs it returns.')
+        : {
+          kind: 'diagnose',
+          tool: 'browser_read',
+          arguments: { tabId: a.tabId, scope: 'overlay', mode: 'cheap' },
+          why: 'The click point is owned by another element inside the SAME dialog as the target, so pressing Escape would close the dialog and the target with it. Read the dialog itself: scope "overlay" scans it first and returns refs for the elements that actually own the point.'
+        }
       : {
-        kind: 'diagnose',
-        tool: 'browser_scan_overlays',
-        arguments: { tabId: a.tabId },
-        why: 'Something else owns the click point. Scanning overlays names the cover and its dismiss path; a click through an obstruction is never the fix, and every ref held from before a dismissal is stale.'
-      })
+          kind: 'diagnose',
+          tool: 'browser_scan_overlays',
+          arguments: { tabId: a.tabId },
+          why: 'Something else owns the click point. Scanning overlays names the cover and its dismiss path; a click through an obstruction is never the fix, and every ref held from before a dismissal is stale.'
+        })
   },
   // A coordinate token is single-use and short-lived, and the three ways it can
   // fail need three different moves. Reporting them as one reason made a caller
@@ -255,12 +269,17 @@ const RULES = [
   {
     id: 'overlay_settling',
     match: r => !!r.overlaySettling,
-    step: (r, a) => ({
-      kind: 'wait',
-      tool: 'browser_wait',
-      arguments: { tabId: a.tabId, ms: 400 },
-      why: 'A dialog is on screen but read as having no controls, which is what an entrance animation looks like from the DOM: everything inside is at opacity 0 for a few hundred milliseconds. Wait briefly and read again instead of concluding the dialog is empty.'
-    })
+    // Waiting only helps when the animation can actually advance. In a hidden
+    // document rAF never fires, so a frozen entrance animation stays at
+    // opacity 0 forever; the page-side reply names that state as pausedMotion.
+    step: (r, a) => (r.overlaySettling.pausedMotion
+      ? MOTION_UNSTICK_STEP(a.tabId, 'The dialog exists but its entrance animation is frozen because the document is hidden: rAF never fires, so waiting cannot reveal its controls. Strip the frozen motion classes once, then read the overlay again and act on the refs it returns.')
+      : {
+        kind: 'wait',
+        tool: 'browser_wait',
+        arguments: { tabId: a.tabId, ms: 400 },
+        why: 'A dialog is on screen but read as having no controls, which is what an entrance animation looks like from the DOM: everything inside is at opacity 0 for a few hundred milliseconds. Wait briefly and read again instead of concluding the dialog is empty.'
+      })
   },
   {
     id: 'not_rendered',
