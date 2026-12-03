@@ -1,3 +1,26 @@
+## 0.57.1 — 2026-12-03（**验证契约修复：anyChange 可独立成功 + 隐藏文件输入的 ref 上传**）
+
+触发：发布 Qoder 市场条目时的实操暴露两处验证缺陷。① 每个「隐藏标签页里点击后只带 `expect:{anyChange:true}`」的 verified 写入都返回 `uncertain/no_change`，同时回执里 `verification.change.changed:true`、`checks.anyChange:true` 自相矛盾；② `browser_upload_verified` 用 ref 指向 `display:none` 的原生文件输入被 `Element unavailable or protected` 拒绝，而同一元素改用 selector/inputIndex 就能上传。
+
+### 修复
+
+- **`anyChange` 单独使用永远无法满足（`extension/page.js` `expectationState`）**：`evaluateSimpleExpectation` 在没有任何静态条件时返回 `specified:false`，旧代码直接用 `state.satisfied && change.changed` 相与，`false` 永远压过已观察到的变化。现在先记住静态部分是否真的存在：只有存在时才用它把关，`anyChange` 单独出现时变化本身就是充分条件。预派发路径（无 baseline）行为不变——仍然不可能「已经满足」，`not_dispatched` 语义保持。
+- **隐藏文件输入的 ref 上传被误拒（`extension/page.js` ref 守卫）**：可见性豁免原来只写了诊断变体 `name !== 'browser_upload'`，`browser_upload_verified` 走同一守卫时对 `display:none` 输入直接抛错，与 schema 宣称的 ref/selector/inputIndex 三路径契约不符。现在两个上传名字都豁免，ref 与 selector/inputIndex 到达同一个 `DataTransfer` 写入路径。
+
+### 验收
+
+- 新增 `test/anychange-verification.test.js` 3 项（vm 跑真实 `pageOperation`）：anyChange-only 观察到 URL 变化 → `success`；未变化 → `failed` 且 `checks.anyChange:false`；`urlContains + anyChange` 组合中静态条件仍单独把关（不满足 → failed，满足 → success）。
+- `test/upload-verified-targets.test.js` 新增 1 项：直接播种快照里的 ref（指纹与 page.js 计算一致）指向隐藏文件输入，`browser_upload_verified` 以 `targetSource:"ref"` 成功写入。原有 selector/inputIndex/stale-ref 4 项保持不变。
+- 定向回归 63/63（anychange、upload-verified、field-report-1118、secret-fill、slider-verification、action-receipt、humanize）。
+- 全量回归：**1193 pass / 0 fail / 0 cancelled**（基线 1189 项全过，新增 4 项）。
+
+### 部署
+
+- `restart-service-when-idle --apply` → intent `4459247f-0110-4eea-b2bb-e3dfdccbe45a`，pid 72804 → **12648**，`serviceVersion:"0.57.1"`、`deploymentStale:false`，buildId `9e4b089c30f0acf24a4b144cb20a623deface27f01c8f725ce3944f3accf5ab8` 与磁盘一致。
+- 扩展按 `hostId: h-0b47a521c4384e90beb4` 自载入重载：`extension_reload_verified`，session `25957267-a05e-486e-874c-0f2ebe5f2ff9`，`focusRequired:false`、前台未动、错误日志为空（journal `none_recorded`，panel 未读）。
+- 插件：`sync-qoder-plugin.mjs` → `PLUGIN_SYNCED version=0.57.1`，`--check` OK（skillFiles=1），`--zip` → `qoder-plugin/dist/ai-browser-bridge-0.57.1.zip`（**23218 字节**，SHA256 `57caaf819ad475e37e0344a6681786739126d915410a655e8ffecbc58c0ca3d1`）。本地安装器只接受目录（ZIP 路径报 `Not a directory`，ZIP 专用于远端安装 URL），故 `qoder plugin install <repo>/qoder-plugin/ai-browser-bridge --scope user --json` → `ai-browser-bridge@local v0.57.1`（`plugins/cache/local/ai-browser-bridge/0.57.1`，同名同内容目录）。
+- `status`：`deploymentStale:false`、`extensionVersionSkew:false`、`actionRequired:[]`、`buildIdCheck:"current"`；`doctor` **13/13**；`browser_health` 工具面 `status:"current"`、153 工具。
+
 ## 0.57.0 — 2026-12-03（**真实信号自检 + 结构化不阻滞 handoff（153 工具）**）
 
 触发：用户明确纠正边界归属——「禁区和边界是由接入的 agent 认定的，不归我们项目管」「设备和身份信号等一定要是用户真实的」「不能因为我们导致用户任务受阻」「多给接入的 agent 返回但千万不能发生阻滞」。本轮按此口径把桥定位为**能力基座 + 证据出口**，不再替接入 agent 做安全判断。

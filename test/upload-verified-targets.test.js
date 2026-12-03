@@ -61,7 +61,7 @@ function fixture() {
     performance: { now: () => Date.now() }, setTimeout, clearTimeout
   });
   const run = vm.runInContext(`(${pageOperation.toString()})`, context);
-  return { run, input, document };
+  return { run, input, document, context };
 }
 
 const expect = { fileNameAppears: 'resume.docx' };
@@ -105,4 +105,26 @@ test('the ref gate still rejects a stale ref (regression guard for the original 
   const { run } = fixture();
   const result = await run('browser_upload_verified', { ...payload, ref: 'nope:0', expect }, [], true);
   assert.match(result.__aibError || '', /stale_ref/);
+});
+
+test('browser_upload_verified accepts a ref to a hidden file input, not only selector/inputIndex', async () => {
+  // The visibility guard exempted only the diagnostic name `browser_upload`.
+  // A read that minted a ref for a display:none input left the caller with a
+  // target that only the non-verified variant could use, contradicting the
+  // advertised ref/selector/inputIndex contract.
+  const { run, input, context } = fixture();
+  const snapshot = 'seeded';
+  const state = {
+    snapshot,
+    url: 'https://jobs.example.test/apply',
+    refs: new Map([['seeded:1', { el: input, fingerprint: JSON.stringify(['INPUT', null, '', null, null]) }]])
+  };
+  context.__aiBrowserBridgeSnapshots = new Map([[snapshot, state]]);
+  context.__aiBrowserBridge = state;
+  const result = await run('browser_upload_verified', { ...payload, ref: 'seeded:1', expect }, [], true);
+  assert.equal(result.__aibError, undefined, JSON.stringify(result));
+  assert.equal(result.selected.selected, true, JSON.stringify(result));
+  assert.equal(result.selected.targetSource, 'ref');
+  assert.equal(result.selected.fileName, 'resume.docx');
+  assert.equal(input.files.length, 1);
 });

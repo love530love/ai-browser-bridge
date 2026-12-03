@@ -1805,10 +1805,15 @@ export async function pageOperation(name, args, allowedOrigins, allSites = false
       const change = context.changeBaseline
         ? classifyChange(context.changeBaseline, changeSnapshot())
         : { changed: false, changes: [], reason: 'no_baseline_before_dispatch' };
+      // An anyChange-only expectation has no static checks, so the simple
+      // evaluation arrives unsatisfied (specified:false). ANDing with that
+      // pre-state made the condition impossible to satisfy; only a static
+      // part that actually exists may gate the change verdict.
+      const simpleSpecified = state.specified;
       state.checks.anyChange = change.changed;
       state.change = change;
       state.specified = true;
-      state.satisfied = state.satisfied && change.changed;
+      state.satisfied = (simpleSpecified ? state.satisfied : true) && change.changed;
     }
     return state;
   };
@@ -4585,7 +4590,10 @@ export async function pageOperation(name, args, allowedOrigins, allSites = false
     }
     throw new Error('Element unavailable or protected');
   }
-  if (el.disabled || el.getAttribute('aria-disabled') === 'true' || (!visible(el) && name !== 'browser_upload')) throw new Error('Element unavailable or protected');
+  // A hidden native file input is the normal upload target (a styled button
+  // fronts it); browser_upload_verified must reach the same element the
+  // selector/inputIndex paths already reach when a read minted a ref for it.
+  if (el.disabled || el.getAttribute('aria-disabled') === 'true' || (!visible(el) && name !== 'browser_upload' && name !== 'browser_upload_verified')) throw new Error('Element unavailable or protected');
   if (name === 'browser_scroll_element') {
     if (!Number.isInteger(args.deltaY) || Math.abs(args.deltaY) > 5000) throw new Error('Invalid scroll');
     if (typeof el.scrollTop !== 'number' || el.scrollHeight <= el.clientHeight) throw new Error('Element is not a scrollable container');
