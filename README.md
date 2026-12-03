@@ -6,7 +6,7 @@
 
 一个可自行修改、运行的 Chrome Manifest V3 扩展，将网页提供给支持 MCP、HTTP 或命令行的 AI。当前源码版本 **0.57.2**，默认允许所有 HTTP / HTTPS 网站，也可切换为指定网站列表。
 
-0.57.2 让「动画冻结」不再被误报成普通停滞：隐藏标签页里 rAF 永不触发，antd/rc-motion 的入场动画会永久停在 opacity 0 / pointer-events none，`browser_read` 的 `overlaySettling` 现在带 `pausedMotion`/`animationInProgress` 与证据（冻结的 motion class、opacity 0、pointer-events none），暂停时明确「等待无效」并给出一条 `browser_eval_verified` 去除冻结 motion class 的表达式；`browser_click` 被目标**自己所在弹窗的 wrap** 挡住时，若检测到冻结动画则返回 `pausedAnimation` 证据与同一去冻结配方，而不是建议去点 wrap 或按 Escape。`nextStep` 同步改为指向 `browser_eval_verified`，不再让弱调用方空等。工具数保持 153，无新增工具。
+0.57.2 让「动画冻结」不再被误报成普通停滞：隐藏标签页里 rAF 永不触发，antd/rc-motion 的入场动画会永久停在 opacity 0 / pointer-events none，`browser_read` 的 `overlaySettling` 现在带 `pausedMotion`/`animationInProgress` 与证据（冻结的 motion class、opacity 0、pointer-events none），暂停时明确「等待无效」并给出一条 `browser_eval_verified` 去除冻结 motion class 的表达式；`browser_click` 被目标**自己所在弹窗的 wrap** 挡住时，若检测到冻结动画则返回 `pausedAnimation` 证据与同一去冻结配方，而不是建议去点 wrap 或按 Escape。`nextStep` 同步改为指向 `browser_eval_verified`，不再让弱调用方空等。工具数保持 153，无新增工具。发版面已同步：全量测试 1200/1200，服务 0.57.2（pid 99452，buildId `e889e9ec…`）、扩展宿主 0.57.2（自载入重载未抢前台）、插件 0.57.2（`status` 零陈旧/零版本偏移、doctor 13/13），GitHub Release `v0.57.2` 的插件包已回读并核对 SHA256（部署与发布证据见 [CHANGELOG](CHANGELOG.md)）。
 
 0.57.1 修复两处验证契约缺陷：① **`anyChange` 单独使用时永远无法满足**——没有其它静态条件时 `expectationState` 把变化与 `specified:false` 的前置状态相与，导致「确实观察到变化」仍被报成 `uncertain/no_change`；现在 `anyChange` 可独立成功，带静态条件时仍由静态条件把关。② **`browser_upload_verified` 用 ref 指向隐藏文件输入被误拒**——`visible()` 豁免只写了诊断变体 `browser_upload`，与 schema 宣称的 ref/selector/inputIndex 三路径不符；现在三个路径都能到达同一个 `display:none` 的原生文件输入。工具数保持 153，无新增工具。
 

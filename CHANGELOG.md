@@ -21,6 +21,7 @@
 - 插件：`sync-qoder-plugin.mjs` → `PLUGIN_SYNCED version=0.57.2`，`--check` OK（skillFiles=1），`--zip` → `qoder-plugin/dist/ai-browser-bridge-0.57.2.zip`（**23218 字节**，SHA256 `06fe2083838fabaf0043b8297bbc2d8f7f5d85a098237d898a9c02e10e07576d`）。本地安装 `qoder plugin install <仓库>/qoder-plugin/ai-browser-bridge --scope user --json` → `ai-browser-bridge@local v0.57.2`（`plugins/cache/local/ai-browser-bridge/0.57.2`）。
 - `status`：`deploymentStale:false`、`extensionVersionSkew:false`、`actionRequired:[]`、`buildIdCheck:"current"`；`doctor` **13/13**。
 - 单次只读 heartbeat（cycleId `5b8aab26-8331-47e5-bbd2-6a7eb01b3c07`，`--no-remediate`）`verdict:"critical"` 仅因既有 `host_lost`（`h-b76b872f85d347a49e00`，report_only）；服务版本、buildId 与扩展版本均一致，`active:0`、`queued:0`。
+- **远端发布（GitHub Release `v0.57.2`）**：https://github.com/love530love/ai-browser-bridge/releases/tag/v0.57.2 ，资产 `ai-browser-bridge-0.57.2.zip`（**23218 字节**，SHA256 `06fe2083838fabaf0043b8297bbc2d8f7f5d85a098237d898a9c02e10e07576d`，`state:"uploaded"`），`gh release download` 回读副本与本地 `cmp` 逐字节一致；安装命令 `qoder plugin install https://github.com/love530love/ai-browser-bridge/releases/download/v0.57.2/ai-browser-bridge-0.57.2.zip --scope user`。
 
 ## 0.57.1 — 2026-12-03（**验证契约修复：anyChange 可独立成功 + 隐藏文件输入的 ref 上传**）
 
