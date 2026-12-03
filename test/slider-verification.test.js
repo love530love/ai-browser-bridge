@@ -111,7 +111,8 @@ test('the worker solves once per observed failure and never replays an uncertain
   assert.match(worker, /const refreshFirst = args\.refreshFirst !== false;/);
   assert.match(worker, /const maxAttempts = Math\.min\(3, Math\.max\(1,/);
   assert.match(worker, /await page\('browser_slider_refresh'/);
-  assert.match(worker, /const solved = await page\('browser_slider_solve'/);
+  // 0.55.0: `let`, because a CDP capture may re-run the match with data URLs.
+  assert.match(worker, /let solved = await page\('browser_slider_solve'/);
   assert.match(worker, /reason: 'confidence_below_requirement', dispatched: false, retryable: false/);
   assert.match(worker, /selector: solved\.pieceSelector/);
   assert.match(worker, /status\?\.phase === 'closed' \|\| status\?\.phase === 'passed'/);
@@ -174,4 +175,57 @@ test('0.54.0 pointerMode:cdp dispatches a trusted drag through the guarded path'
   assert.match(worker, /drag\.reason = 'cdp_pointer_not_completed'/);
   // The default must remain the hidden-tab-safe synchronous tick.
   assert.match(worker, /else \{[\s\S]*?drag = await page\('browser_synthetic_swipe'/);
+});
+
+// 0.55.0: yidun diagnosis. The page cannot read a hosted jigsaw image, so the
+// worker captures the failed side through CDP; assist mode computes the offset
+// without dispatching anything.
+test('0.55.0 the worker captures both sides at one scale and never photographs a handle', () => {
+  assert.match(worker, /const sliderCapture = async \(probe, captureInfo\) => \{/);
+  // Measured on the local range: capturing only the failed side mixes a 4.5x
+  // capture with a natural-size image and scores 0.006 correlation at 723px.
+  // Both sides must come from the same capture scale.
+  assert.match(worker, /const sides = \['background', 'piece'\];/);
+  assert.match(worker, /if \(ready\.length !== 2\) return null;/);
+  // Never photograph a control: a handle has no image of its own.
+  assert.match(worker, /if \(captureInfo\.pieceHasImage === false\) return null;/);
+  // The piece overlays the background, so it must be hidden for the background
+  // frame or the background contains it and matches at offset 0.
+  assert.match(worker, /browser_slider_occlude/);
+  assert.match(worker, /piece_hidden_for_background_capture_then_restored/);
+  assert.match(worker, /omitBackground: side === 'piece'/);
+  // A hidden tab does not paint: both clips would be the same blank frame.
+  assert.match(worker, /warmFrames\(tab, send\)/);
+  assert.match(worker, /backgroundDataUrl: shots\.backgroundDataUrl, pieceDataUrl: shots\.pieceDataUrl/);
+  // A framed challenge keeps the honest unsupported result: a clip measured
+  // inside a frame would photograph the wrong pixels.
+  assert.match(worker, /if \(!captureInfo \|\| Number\.isInteger\(args\.frame\)\) return null;/);
+  // A capture that still fails must stop, not loop the refresh retries.
+  assert.match(worker, /solved\?\.status === 'unreadable' \|\| solved\?\.status === 'unsupported' \|\| captureEvidence\?\.used === true/);
+  assert.match(worker, /reason: 'piece_is_control_not_image'/);
+});
+
+test('0.55.0 assist mode returns the route without dispatching a drag', () => {
+  const tool = TOOLS.find(entry => entry.name === 'browser_slider_solve_verified');
+  assert.deepEqual(tool.inputSchema.properties.mode.enum, ['auto', 'assist']);
+  assert.equal(tool.inputSchema.properties.includeImage.type, 'boolean');
+  assert.ok(!tool.inputSchema.required.includes('mode'));
+  const assistAt = worker.indexOf("if (args.mode === 'assist')");
+  const dragAt = worker.indexOf("const dragSteps =");
+  assert.ok(assistAt > 0 && assistAt < dragAt, 'assist must return before any drag is prepared');
+  const assistBody = worker.slice(assistAt, dragAt);
+  assert.match(assistBody, /status: 'assist', dispatched: false, retryable: false, mode: 'assist'/);
+  assert.match(assistBody, /solve: solved, capture: captureEvidence, screenshot, probe: pre/);
+  assert.match(assistBody, /Nothing was dragged/);
+  assert.doesNotMatch(assistBody, /browser_synthetic_swipe/);
+  assert.doesNotMatch(assistBody, /pointer\(send/);
+});
+
+test('0.55.0 the swipe reports a covered start point and snaps inside the target', () => {
+  assert.match(page, /let startX = x, startY = y, snapped = false, inside = null;/);
+  assert.match(page, /startX = Math\.round\(rect\.left \+ rect\.width \/ 2\);/);
+  assert.match(page, /const covered = Boolean\(explicit && hit && hit !== explicit && !explicit\.contains\(hit\)\);/);
+  assert.match(page, /coveredBy: shortSelector\(hit\)/);
+  assert.match(page, /sideEffects: \['events_dispatched_to_target_element_although_start_point_is_covered'\]/);
+  assert.match(page, /requestedStart: \{ x, y \}, deltaPx: Math\.round\(finishX - startX\)/);
 });

@@ -1539,6 +1539,85 @@ async function execute(name, args, commandContext = { socket, epoch: connectionE
       return { status: 'unsupported', reason: 'slider_parts_not_found', dispatched: false, retryable: false, probe: pre,
         recommendedNextAction: 'A verification container is visible but its background/piece pair could not be resolved. Use browser_screenshot and the visual/coordinate route; do not guess a drag.' };
     }
+    // 0.55.0: CDP capture fallback. Page.captureScreenshot reads the compositor,
+    // so it is immune to CORS and to a tainted canvas - the two reasons the
+    // page-side pixel read fails on a hosted jigsaw image. It is limited to the
+    // top document: a clip measured inside a frame would photograph the wrong
+    // pixels, so a framed challenge keeps the honest unsupported result.
+    const sliderClipOf = box => {
+      const left = Math.max(0, box.rect.x);
+      const top = Math.max(0, box.rect.y);
+      const right = Math.min(box.rect.x + box.rect.width, box.viewport.width + box.viewport.scrollX);
+      const bottom = Math.min(box.rect.y + box.rect.height, box.viewport.height + box.viewport.scrollY);
+      return { x: left, y: top, width: Math.max(1, right - left), height: Math.max(1, bottom - top), scale: 3 };
+    };
+    const sliderCapture = async (probe, captureInfo) => {
+      if (!captureInfo || Number.isInteger(args.frame)) return null;
+      // Never photograph a control: if the piece element carries no image, the
+      // capture would be a picture of the drag handle, not the puzzle piece.
+      if (captureInfo.pieceHasImage === false) return null;
+      // Both sides are captured together on purpose. The matcher compares the
+      // two images pixel-for-pixel, so they must be at the SAME scale; mixing a
+      // 3x/DPR capture with a natural-size image is what produced a 0.006
+      // correlation and a 723px offset on the local range.
+      const sides = ['background', 'piece'];
+      const boxes = {};
+      for (const side of sides) {
+        const targetSelector = probe?.[side]?.selector;
+        if (!targetSelector) continue;
+        const box = await page('browser_captcha_box', { selector: targetSelector });
+        if (box?.status === 'success') boxes[side] = box;
+      }
+      const ready = Object.keys(boxes);
+      if (ready.length !== 2) return null;
+      let warmed = false;
+      const sideEffects = [];
+      const shots = await withTabDebugger(tab, async send => {
+        // A hidden tab does not paint: without a screencast warmup both clips
+        // return the same stale/blank frame, which scores a perfect correlation
+        // at offset 0 and drags nowhere. This is the same warmup the captcha
+        // capture path already uses.
+        const current = await chrome.tabs.get(tab.id);
+        const warmup = current.active ? null : await warmFrames(tab, send);
+        warmed = Boolean(warmup);
+        const shoot = async side => {
+          const shot = await send('Page.captureScreenshot', {
+            format: 'png',
+            clip: sliderClipOf(boxes[side]),
+            // The piece is a transparent overlay: omitting the page background
+            // keeps its alpha mask, which is what the matcher samples.
+            omitBackground: side === 'piece',
+            captureBeyondViewport: false
+          });
+          return `data:image/png;base64,${shot.data}`;
+        };
+        try {
+          // The piece sits ON TOP of the background, so a background capture
+          // would contain the piece at its start position and match perfectly at
+          // offset 0. Photograph the piece first, then hide it for the single
+          // background frame, then restore the exact previous inline value.
+          const pieceDataUrl = await shoot('piece');
+          const pieceSelector = probe?.piece?.selector;
+          let occlusion = null;
+          if (pieceSelector) occlusion = await page('browser_slider_occlude', { selector: pieceSelector, hidden: true }).catch(() => null);
+          try {
+            const backgroundDataUrl = await shoot('background');
+            return { backgroundDataUrl, pieceDataUrl };
+          } finally {
+            if (occlusion?.status === 'success') {
+              await page('browser_slider_occlude', { selector: pieceSelector, hidden: false, previous: occlusion.previous }).catch(() => {});
+              sideEffects.push('piece_hidden_for_background_capture_then_restored');
+            }
+          }
+        } finally {
+          if (warmup) await send('Page.stopScreencast').catch(() => {});
+        }
+      });
+      return {
+        ...shots, sides: ready, rects: Object.fromEntries(ready.map(side => [side, boxes[side].rect])),
+        ...(warmed ? { sideEffects: ['hidden_tab_frames_forced_for_capture', ...sideEffects] } : { sideEffects })
+      };
+    };
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       if (!(await commandStillActive())) {
         return { status: 'waiting', retryable: true, reason: 'bridge_command_cancelled_or_disconnected',
@@ -1550,13 +1629,35 @@ async function execute(name, args, commandContext = { socket, epoch: connectionE
       const refresh = (refreshFirst || attempt > 1)
         ? await page('browser_slider_refresh', { ...frameArg, ...(typeof selector === 'string' ? { selector } : {}), timeoutMs: args.refreshTimeoutMs ?? 2500 })
         : { status: 'skipped', dispatched: false, reason: 'refresh_disabled' };
-      const solved = await page('browser_slider_solve', { ...frameArg, ...(typeof selector === 'string' ? { selector } : {}), startInsetPx: args.startInsetPx });
+      let solved = await page('browser_slider_solve', { ...frameArg, ...(typeof selector === 'string' ? { selector } : {}), startInsetPx: args.startInsetPx });
+      let captureEvidence = null;
+      if (solved?.status !== 'solved' && solved?.capture) {
+        const shots = await sliderCapture(pre, solved.capture);
+        if (shots) {
+          captureEvidence = { used: true, sides: shots.sides, rects: shots.rects, reason: solved.reason ?? null };
+          solved = await page('browser_slider_solve', {
+            ...frameArg, ...(typeof selector === 'string' ? { selector } : {}),
+            backgroundDataUrl: shots.backgroundDataUrl, pieceDataUrl: shots.pieceDataUrl,
+            startInsetPx: args.startInsetPx
+          });
+        } else {
+          captureEvidence = { used: false, reason: solved.reason ?? null, capturable: solved.capture };
+        }
+      }
       if (solved?.status !== 'solved') {
-        observations.push({ attempt, refresh: refresh?.status ?? null, solve: solved?.status ?? null, reason: solved?.reason ?? null });
-        if (solved?.status === 'unreadable' || solved?.status === 'unsupported') {
+        observations.push({ attempt, refresh: refresh?.status ?? null, solve: solved?.status ?? null, reason: solved?.reason ?? null, capture: captureEvidence });
+        if (solved?.reason === 'image_source_not_found' && solved?.capture?.piece === true && solved?.capture?.pieceHasImage === false) {
+          return { status: 'unsupported', reason: 'piece_is_control_not_image', dispatched: false, retryable: false,
+            attempts: observations.length, observations, refresh, probe: pre, solve: solved, capture: captureEvidence,
+            recommendedNextAction: 'The element matched as the piece is a drag handle with no image of its own (the puzzle is painted into the same canvas), so a capture of it would photograph the handle. Use mode:"assist" to get the computed route, or browser_screenshot and solve it visually; do not guess the offset.' };
+        }
+        // A capture was attempted and still did not produce readable pixels, or
+        // the page itself says the pixels are unreadable: retrying the same
+        // refresh loop cannot help, so stop and hand over the evidence.
+        if (solved?.status === 'unreadable' || solved?.status === 'unsupported' || captureEvidence?.used === true) {
           return { ...solved, status: 'unsupported', dispatched: false, retryable: false,
-            attempts: observations.length, observations, refresh, probe: pre,
-            recommendedNextAction: solved?.note || 'The challenge images cannot be read here. Use the visual/coordinate route; do not guess an offset.' };
+            attempts: observations.length, observations, refresh, probe: pre, capture: captureEvidence,
+            recommendedNextAction: solved?.note || 'The challenge images cannot be read here, even through a CDP capture. Use mode:"assist" or the visual/coordinate route; do not guess an offset.' };
         }
         continue;
       }
@@ -1565,6 +1666,31 @@ async function execute(name, args, commandContext = { socket, epoch: connectionE
         return { status: 'failed', reason: 'confidence_below_requirement', dispatched: false, retryable: false,
           solve: solved, attempts: observations.length, observations,
           recommendedNextAction: `The best correlation (${solved.confidence}) is below the requested ${args.requireConfidence} confidence. Inspect the challenge with browser_screenshot; no drag was dispatched.` };
+      }
+      // 0.55.0 assist mode: compute the offset, return it with an optional
+      // capture, and dispatch NOTHING. Some widgets reject automation at the
+      // risk-control layer even when the offset is exact; splitting "read the
+      // pixels" (machine work) from "perform a human-looking drag" (operator
+      // work) is the honest route there. It never claims success.
+      if (args.mode === 'assist') {
+        let screenshot = null;
+        if (args.includeImage !== false) {
+          const backgroundSelector = pre?.background?.selector;
+          if (backgroundSelector && !Number.isInteger(args.frame)) {
+            const box = await page('browser_captcha_box', { selector: backgroundSelector });
+            if (box?.status === 'success') {
+              screenshot = await withTabDebugger(tab, async send => {
+                const shot = await send('Page.captureScreenshot', { format: 'png', clip: sliderClipOf(box), captureBeyondViewport: false });
+                return { dataUrl: `data:image/png;base64,${shot.data}`, mimeType: 'image/png', rect: box.rect, scale: 3 };
+              }).catch(() => null);
+            }
+          }
+        }
+        return { status: 'assist', dispatched: false, retryable: false, mode: 'assist',
+          solve: solved, capture: captureEvidence, screenshot, probe: pre,
+          attempts: observations.length, observations,
+          handoff: 'Nothing was dragged. start/end are the computed drag endpoints; a human or a trusted pointer must perform the drag. The bridge does not claim the challenge is solved.',
+          recommendedNextAction: 'Drag the handle once from solve.start to solve.end, then read browser_slider_status to confirm the phase (closed/passed). Do not replay automatically.' };
       }
       // 0.54.0: some sites reject `trusted:false` page events. pointerMode:'cdp'
       // dispatches the same computed offset through CDP Input.dispatchMouseEvent

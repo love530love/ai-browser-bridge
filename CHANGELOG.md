@@ -1,3 +1,30 @@
+## 0.55.0 — 2026-12-03（**易盾滑块：CDP 截图兜底 + 选择器回归修复 + assist 模式（152 工具，无新增工具）**）
+
+触发：本机输入文件 `docs/FIELD-REPORT-20261203-yidun-slider-diagnosis.md`（未纳入版本库，clone 后不存在）记录 Moka 社招提交时易盾滑块返回 `image_source_not_found`，7 岗中 3 次滑块、1 次扫码由用户手动完成。逐行对账确认根因**不是**跨域读像素（那是 `cross_origin_images`），而是更早一步的 URL 提取失败；同时发现 0.54.0 把 `.yidun_slider`（拖动手柄）加进 piece 选择器，`querySelector` 取文档序首个匹配，手柄常排在拼图块之前 —— **这条回归是本轮自己引入的**。
+
+### 修复与升级
+
+- **选择器回归（`extension/page.js`）**：新增 `pieceOf()`，先按可见性过滤候选，再**优先取真正带图的元素**（`parseSliderUrl` 非空），最后才回退首个候选；probe 新增 `piece.hasImage` 与 `piece.isControl`，让"命中的是手柄不是拼图"从猜测变成可读字段。
+- **data URL 快路径（`extension/page.js`）**：`loadPixels` 对 `data:image/*` 直接解码，同源不受 CORS/canvas taint 限制；`browser_slider_solve` 接受内部参数 `backgroundDataUrl` / `pieceDataUrl`。
+- **CDP 截图兜底（`extension/worker.js`）**：求解失败时按页面回执的 `capture` 标志用 `browser_captcha_box` + `Page.captureScreenshot` 截图后重算。三个实测修正：① **两侧必须同尺度**——只截背景会得到 4.5× 图像与 40px 拼图块比对，corr 0.006、偏移 723px；② **隐藏标签必须预热**（`warmFrames`），否则两次截图都是空白帧；③ **背景截图前必须临时隐藏拼图块**——拼图叠在背景左上角，不隐藏时背景里天然含拼图，offset 0 处 corr=1.0。新增内部页面动作 `browser_slider_occlude` 负责隐藏/精确恢复，worker 在 `sideEffects` 记录 `piece_hidden_for_background_capture_then_restored`。
+- **assist 模式（`src/tools.js` + `extension/worker.js`）**：`mode:"assist"` 只算偏移、返回 `start/end` 与可选截图（`includeImage` 默认 true），**不派发拖动、不声称成功**，附 human-handoff 说明。用于站点在风控层拒绝自动化、但偏移本身算得对的情况。
+- **拖动命中校验（`extension/page.js`）**：`browser_synthetic_swipe` 传 `selector` 时校验起点是否落在目标矩形内，越界则吸附到元素中心并保持原位移；如实返回 `startInsideTarget` / `snapped` / `hit` / `covered` / `coveredBy`，被遮罩覆盖时写入 `sideEffects`，事件仍派发给元素而非遮罩。
+- 工具数保持 **152**（仅扩 schema 与内部动作）。
+
+### 验收
+
+- 新增 `test/slider-capture-fallback.test.js` 6 项（vm 跑真实 `pageOperation`）：手柄先于拼图块时仍选中带图元素；data URL 求解得到正确偏移与近 1.0 相关；跨域图回执 `capture:{background:true,piece:true}`；piece 无图回 `pieceHasImage:false` 且不截图；canvas 背景要求背景截图；遮罩覆盖时吸附并如实报告。
+- `test/slider-verification.test.js` 增 3 项：截图兜底只截失败侧且不拍手柄、assist 在拖拽之前返回且不含派发调用、swipe 命中校验字段。
+- **本地靶场真机实测**（`scripts/slider-lab/`，两源 8791/8792，跨域图床 + 遮罩 + 手柄先于拼图块）：`probe` → `piece=div#piece.puzzle-piece hasImage=true`；`solve` → `success / overlay_closed`、`cssDelta=120`、`corr=0.981`、`confidence=high`，服务端判卷 `passed:true delta:120`；`mode:"assist"` → `status:"assist"`、`dispatched:false`、坐标 1024→1144、截图 235136 字节，靶场 `attempts` 保持 0（确实没有拖动）。
+- 全量回归：**1174 pass / 0 fail / 3 cancelled**（1177 项；3 条为 `local-model.test.js` 的父测试取消级联，属环境前提不成立，与本改动无交集）。
+
+### 边界
+
+- 算对偏移 ≠ 一定过验证：站点仍有环境与行为风控，自动化特征明显时仍会拒绝；这正是 assist 模式存在的原因。
+- canvas-only 且背景与拼图同绘一张 canvas 的控件，截图只能得到整图，没有独立拼图块可比对 —— 仍回 `unsupported`，不猜。
+- 截图兜底只在**顶层文档**可用：frame 内的 rect 在顶层截图会裁错像素，因此 `frame` 场景保持诚实的 unsupported。
+- 扫码 / 短信验证不自动化，维持「移交用户 + 网络证据确认」。
+
 ## 0.54.0 — 2026-12-01（**上传 verified 的 selector/inputIndex 通路 + 滑块 yidun/iframe/真指针升级（152 工具，无新增工具）**）
 
 触发：另一会话的 `2026-12-01.md` 工作日志记录 Tesla/Moka 投递时 `browser_upload_verified` 在 ref/selector/inputIndex 三种定位下都报 `stale_ref generation=unknown`，只能改用 `browser_eval_verified` 注入 base64；同页易盾滑块（`.yidun_modal`）probe 识别不到、合成事件不被认可、真实指针在 hover 翻转时被 `coordinate_target_changed` 拒发。逐字对账后确认两件事性质不同：上传是**真桥缺陷**（schema 承诺了 selector/inputIndex，实现路径被封死），滑块是**已交付能力的覆盖缺口**（0.51/0.52 的滑块/验证码白名单未含 yidun modal，且默认只走 `trusted:false` 页面事件）。

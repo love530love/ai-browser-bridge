@@ -3375,22 +3375,46 @@ export async function pageOperation(name, args, allowedOrigins, allSites = false
       try { explicit = document.querySelector(args.selector.trim()); } catch { throw new Error(`Invalid slider element selector: ${args.selector}`); }
       if (!explicit) return { dispatched: false, reason: 'target_not_found', selector: args.selector.trim(), start: { x, y }, steps };
     }
-    const hit = document.elementFromPoint(x, y);
+    // 0.55.0: a hidden tab has no paint, so a coordinate can resolve to a
+    // full-screen mask instead of the handle. When an explicit target is given,
+    // dispatch to that ELEMENT (handlers read clientX, not the hit target) and
+    // report what the coordinate actually hit. If the requested start lies
+    // outside the target box, snap to its centre and carry the same delta, so
+    // the gesture still travels the computed distance.
+    let startX = x, startY = y, snapped = false, inside = null;
+    if (explicit) {
+      const rect = explicit.getBoundingClientRect();
+      inside = x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+      if (!inside && rect.width >= 1 && rect.height >= 1) {
+        startX = Math.round(rect.left + rect.width / 2);
+        startY = Math.round(rect.top + rect.height / 2);
+        snapped = true;
+      }
+    }
+    const dx = startX - x, dy = startY - y;
+    const finishX = endX + dx, finishY = endY + dy;
+    const hit = document.elementFromPoint(startX, startY);
     if (!hit && !explicit) return { dispatched: false, reason: 'start_unresolved', start: { x, y }, steps };
     const target = explicit || hit.closest?.('.verify-move-block, [class*="move-block"], [class*="slider"], [class*="slide-verify"]') || hit;
-    const base = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, button: 0, buttons: 1, view: window };
+    const covered = Boolean(explicit && hit && hit !== explicit && !explicit.contains(hit));
+    const base = { bubbles: true, cancelable: true, composed: true, clientX: startX, clientY: startY, button: 0, buttons: 1, view: window };
     // One synchronous tick is the point: hidden documents throttle setTimeout
     // and never paint, so a sleep-based drag can stop halfway through.
     target.dispatchEvent(new MouseEvent('mousedown', base));
     for (let i = 1; i <= steps; i++) {
-      const cx = Math.round(x + (endX - x) * i / steps);
-      const cy = Math.round(y + (endY - y) * i / steps);
+      const cx = Math.round(startX + (finishX - startX) * i / steps);
+      const cy = Math.round(startY + (finishY - startY) * i / steps);
       target.dispatchEvent(new MouseEvent('mousemove', { ...base, clientX: cx, clientY: cy }));
     }
-    target.dispatchEvent(new MouseEvent('mouseup', { ...base, clientX: endX, clientY: endY, buttons: 0 }));
+    target.dispatchEvent(new MouseEvent('mouseup', { ...base, clientX: finishX, clientY: finishY, buttons: 0 }));
     return {
       dispatched: true, mechanism: 'synthetic_page_events', trusted: false, synchronous: true, steps,
-      start: { x, y }, end: { x: endX, y: endY },
+      start: { x: startX, y: startY }, end: { x: finishX, y: finishY },
+      requestedStart: { x, y }, deltaPx: Math.round(finishX - startX),
+      snapped, startInsideTarget: inside,
+      hit: hit ? { tag: hit.tagName?.toLowerCase() ?? null, selector: shortSelector(hit) } : null,
+      covered,
+      ...(covered ? { coveredBy: shortSelector(hit), sideEffects: ['events_dispatched_to_target_element_although_start_point_is_covered'] } : {}),
       target: { tag: target.tagName?.toLowerCase() ?? null, selector: shortSelector(target) }
     };
   }
@@ -3430,8 +3454,20 @@ export async function pageOperation(name, args, allowedOrigins, allSites = false
     for (let i = 0; i < text.length; i++) { hash ^= text.charCodeAt(i); hash = Math.imul(hash, 16777619); }
     return (hash >>> 0).toString(16);
   };
+  // 0.55.0: `.yidun_slider` matches the piece selector but is the drag HANDLE,
+  // not the puzzle piece, and carries no image — which is exactly how
+  // image_source_not_found was produced on yidun. Prefer the first visible
+  // candidate that actually has an image source; fall back to the first visible
+  // candidate so the caller still sees what was found and why it was unusable.
+  const pieceOf = root => {
+    let candidates;
+    try { candidates = [...root.querySelectorAll(SLIDER_PIECE_SELECTORS)]; } catch { return null; }
+    const usable = candidates.filter(el => visible(el, true));
+    const pool = usable.length ? usable : candidates;
+    return pool.find(el => parseSliderUrl(el)) || pool[0] || null;
+  };
   const sliderPartsOf = root => {
-    const piece = findFirstIn(root, SLIDER_PIECE_SELECTORS);
+    const piece = pieceOf(root);
     const background = findFirstIn(root, SLIDER_BG_SELECTORS);
     const bar = findFirstIn(root, '.verify-bar-area,[class*="slider-track"],[class*="slide-track"],[class*="bar-area"]');
     const refresh = findFirstIn(root, '.verify-refresh,[class*="refresh"],[class*="reload"],[class*="change-img"]');
@@ -3499,7 +3535,13 @@ export async function pageOperation(name, args, allowedOrigins, allSites = false
           : null,
         rect: bgRect
       } : null,
-      piece: parts.piece ? { selector: shortSelector(parts.piece), rect: rectOf(parts.piece), source: describeSliderUrl(parseSliderUrl(parts.piece)) } : null,
+      piece: parts.piece ? {
+        selector: shortSelector(parts.piece),
+        rect: rectOf(parts.piece),
+        source: describeSliderUrl(parseSliderUrl(parts.piece)),
+        hasImage: Boolean(parseSliderUrl(parts.piece)),
+        isControl: /slider|handler|btn|button/i.test(String(parts.piece.className ?? ''))
+      } : null,
       bar: parts.bar ? { selector: shortSelector(parts.bar), rect: rectOf(parts.bar) } : null,
       refresh: parts.refresh ? { selector: shortSelector(parts.refresh), text: squash(parts.refresh.textContent).slice(0, 80), rect: rectOf(parts.refresh) } : null,
       message: parts.message ? { selector: shortSelector(parts.message), text: squash(parts.message.textContent).slice(0, 200) } : null,
@@ -3542,6 +3584,24 @@ export async function pageOperation(name, args, allowedOrigins, allSites = false
     if (!root) return { status: 'success', phase: 'closed', present: false, reason: 'slider_not_visible' };
     return { status: 'success', ...sliderPhaseOf(root, typeof args.baselineToken === 'string' ? args.baselineToken : null) };
   }
+  // Internal helper for the CDP capture path only. The piece is an overlay on
+  // top of the background, so a screenshot of the background contains the piece
+  // at its start position and scores a perfect correlation at offset 0. Hiding
+  // the piece for that one frame is the only way to photograph the background
+  // itself. The previous inline value is returned so the caller can restore it
+  // exactly, and the worker records the mutation in sideEffects.
+  if (name === 'browser_slider_occlude') {
+    let el = null;
+    try { el = typeof args.selector === 'string' ? document.querySelector(args.selector) : null; } catch { el = null; }
+    if (!el) return { status: 'not_found', found: false, reason: 'target_not_found', selector: args.selector ?? null };
+    if (args.hidden === true) {
+      const previous = el.style.visibility;
+      el.style.visibility = 'hidden';
+      return { status: 'success', found: true, hidden: true, previous, selector: shortSelector(el) };
+    }
+    el.style.visibility = typeof args.previous === 'string' ? args.previous : '';
+    return { status: 'success', found: true, hidden: false, selector: shortSelector(el) };
+  }
   if (name === 'browser_slider_solve') {
     const root = sliderRootFor(args.selector);
     if (!root) return { status: 'not_found', found: false, reason: 'slider_not_visible' };
@@ -3550,14 +3610,31 @@ export async function pageOperation(name, args, allowedOrigins, allSites = false
       return { status: 'no_solution', found: true, reason: !parts.background ? 'background_not_found' : 'piece_not_found',
         selectors: { root: shortSelector(root), piece: SLIDER_PIECE_SELECTORS, background: SLIDER_BG_SELECTORS } };
     }
-    if (parts.background.tagName === 'CANVAS') {
+    // 0.55.0: report WHICH side is unusable instead of one opaque reason. The
+    // worker can then capture only the missing side through CDP (which reads the
+    // compositor and is immune to CORS/canvas taint) and re-run the match.
+    const backgroundIsCanvas = parts.background.tagName === 'CANVAS';
+    const pieceUrlDirect = parseSliderUrl(parts.piece);
+    const backgroundUrlDirect = parseSliderUrl(parts.background);
+    const backgroundUrl = typeof args.backgroundDataUrl === 'string' ? args.backgroundDataUrl : backgroundUrlDirect;
+    const pieceUrl = typeof args.pieceDataUrl === 'string' ? args.pieceDataUrl : pieceUrlDirect;
+    if (backgroundIsCanvas && !args.backgroundDataUrl) {
       return { status: 'unsupported', found: true, reason: 'canvas_background',
-        note: 'This widget paints its background into a canvas, so the two images cannot be read as pixels here. Use browser_screenshot plus the visual/coordinate route; do not guess the offset.' };
+        capture: { background: true, piece: !pieceUrl, pieceHasImage: Boolean(pieceUrlDirect) },
+        note: 'This widget paints its background into a canvas, so its pixels cannot be read as an image here. The worker can capture that canvas box through CDP and re-run the match; otherwise use the visual/coordinate route and do not guess the offset.' };
     }
-    const backgroundUrl = parseSliderUrl(parts.background);
-    const pieceUrl = parseSliderUrl(parts.piece);
     if (!backgroundUrl || !pieceUrl) {
-      return { status: 'no_solution', found: true, reason: 'image_source_not_found' };
+      return { status: 'no_solution', found: true, reason: 'image_source_not_found',
+        capture: {
+          background: !backgroundUrl,
+          piece: !pieceUrl,
+          pieceHasImage: Boolean(pieceUrlDirect),
+          backgroundIsCanvas
+        },
+        ...(pieceUrl ? {} : {
+          pieceHint: 'The element matched as the piece carries no image URL; it is most likely the drag handle, not the puzzle piece. A CDP capture of that box would photograph the handle, so no capture is attempted for the piece.'
+        }),
+        note: 'A slider element exists but its image source could not be extracted. backgroundIsCanvas and pieceHasImage say which side can be captured through CDP instead.' };
     }
     const loadImage = (url, cors) => new Promise((resolve, reject) => {
       const img = new Image();
@@ -3576,6 +3653,13 @@ export async function pageOperation(name, args, allowedOrigins, allSites = false
       return { width: canvas.width, height: canvas.height, data: ctx.getImageData(0, 0, canvas.width, canvas.height).data };
     };
     const loadPixels = async url => {
+      // 0.55.0: a CDP capture arrives as a data: URL. It is same-origin by
+      // construction, so the pixels are readable without CORS and without
+      // tainting the canvas. Try it before any network path.
+      if (/^data:image\//i.test(url)) {
+        try { return pixelsOf(await loadImage(url, false)); }
+        catch (error) { if (String(error.message) === 'image_too_large') throw error; return null; }
+      }
       try { return pixelsOf(await loadImage(url, true)); } catch (error) { if (String(error.message) === 'image_too_large') throw error; }
       try { return pixelsOf(await loadImage(url, false)); } catch (error) { if (String(error.message) === 'image_too_large') throw error; }
       try {
@@ -3598,7 +3682,8 @@ export async function pageOperation(name, args, allowedOrigins, allSites = false
     }
     if (!background || !piece) {
       return { status: 'unreadable', found: true, reason: 'cross_origin_images',
-        note: 'Both challenge images exist but their pixels cannot be read from this page (cross-origin without CORS). Use browser_screenshot plus the visual/coordinate route.' };
+        capture: { background: !background, piece: !piece, pieceHasImage: Boolean(pieceUrlDirect) },
+        note: 'The challenge images exist but their pixels cannot be read from this page (cross-origin without CORS, or a tainted canvas). The worker can capture the failed side through CDP and re-run the match.' };
     }
     const bgWidth = background.width, bgHeight = background.height;
     const pieceWidth = piece.width, pieceHeight = piece.height;
