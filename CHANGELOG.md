@@ -15,9 +15,11 @@
 ### 验收
 
 - 全量 `npm test`：**1200 pass / 0 fail / 0 cancelled**（与 0.57.2 基线同数，纯文档改动无用例增减；duration 147s）。
-- `sync-qoder-plugin.mjs`：`PLUGIN_SYNCED version=0.57.2`，`--check` → `PLUGIN_CHECK_OK version=0.57.2 skillFiles=1`，`--zip` → `qoder-plugin/dist/ai-browser-bridge-0.57.2.zip`（**23519 字节**，SHA256 `8dfb1a5fdf018bd23b8b5bb92483cc9c73fe1a34b5177f33b9e08729af3f841d`；发布前该版本资产是 23218 字节 / `06fe2083…`，本轮为同名覆盖，GitHub Release `v0.57.2` 的资产已重传并回读核对）。
+- `sync-qoder-plugin.mjs`：`PLUGIN_SYNCED version=0.57.2`，`--check` → `PLUGIN_CHECK_OK version=0.57.2 skillFiles=1`，`--zip` → `qoder-plugin/dist/ai-browser-bridge-0.57.2.zip`（**23519 字节**，SHA256 `8dfb1a5fdf018bd23b8b5bb92483cc9c73fe1a34b5177f33b9e08729af3f841d`；`qoder-plugin/dist/` 在 `.gitignore:50`，包只存在于 Release）。
+- **发布链**：内容提交 `3a8d0ef` 打带注释 tag **`v0.57.2-docs.1`**（沿用 `v0.54.0-docs.1` 的纯文档预发布做法），GitHub Release <https://github.com/love530love/ai-browser-bridge/releases/tag/v0.57.2-docs.1> 挂上面的 ZIP；回读下载 `cmp` 本机包 **BYTE_IDENTICAL**，ZIP 内 `skills/ai-browser-bridge/SKILL.md` = `259bbae7…`，与已装缓存 `plugins/cache/local/ai-browser-bridge/0.57.2` 及仓库源三处一致。**不动稳定包**：`v0.57.2` 上那份 23218 字节 / `06fe2083…` 的旧 ZIP 保持原样（覆盖会让 tag 与资产脱钩），团队安装源改用 `-docs.1` 那条命令。
 - **部署**：`restart-service-when-idle` 先 `dry_run`（`wouldRestart:true`，listener 61004 与 watchdog 42992 均 `identityVerified:true`，且当场证实 buildId 由 `e889e9ec…` 变 `320a5556…`），`--apply` → `status:"verified"`、intent `17161987-8584-447a-8298-6be3577f6e38`、newPid **57508**。20s 后复核：`buildIdCheck:"current"`、running == disk == `320a5556…`、`hostsConnected:2`、`hostsDegraded:0`、`activeCount:0`、`queued:0`、`tabLeases:[]`、`extensionVersionSkew:false`、`actionRequired:[]`、`upgradeRequired:false`。**未重载扩展**（扩展内容未变、两宿主仍报 0.57.2，无 skew 就不做用户可见动作）。
 - **顺手给 ledger 那条结论补了正证据**：受管重启落的是完整四连 `restart_intent` → `shutdown_requested` → `service_exited(exitCode 0)` → `service_started`（09:32:48.4 → 09:33:03）。所以「103 起 / 18 终」不是 handler 坏了，而是那 85 次运行**从外部被杀**（宿主控制台关闭 / 硬杀，Windows 下 atexit 不执行）。查「谁在反复拉起服务」时可按这个二分继续。
+
 ## 0.57.2 — 2026-12-03（**暂停动画诊断：overlaySettling/pausedAnimation 点明冻结场景并给出可用解锁式（153 工具，无新增工具）**）
 
 触发：后台优先实操暴露两条互相矛盾的错误建议。① 隐藏（最小化/遮挡）标签页里 antd/rc-motion 入场动画冻结在 `opacity:0`：`requestAnimationFrame` 不触发，`*-enter`/`*-appear` 类永不摘除，`browser_read` 只回 `overlaySettling` 并建议「等 300-500ms」，但等待永远无效。② `browser_click` 对「遮挡者是目标自己所在弹窗的 wrap（`div.ant-modal-wrap`、`targetInsideCoverDialog:true`）」回 `element_covered`，建议先 `browser_read` 弹窗，而弹窗内容因冻结动画读出来是空的，闭环失败。
