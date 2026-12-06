@@ -4,6 +4,78 @@
 
 ## 目标
 
+本项目的目标陈述以 `AGENTS.md` §Action rules / Incoming agent handoff 第 4 条为准：
+**在用户已授权的 Chrome 上做到尽量宽的人类等价操作**，不因 URL 前缀而永久拒绝某类动作；
+能力走真实通道（扩展 DOM / Chrome API / CDP / UIA / 视觉坐标 / 人工接管），
+不支持就如实说不支持。本文件下方各「接手增量」只记录**已部署并有证据**的版本，不是计划清单。
+
+## 2026-12-06 交接补记：0.54.0–0.57.2 追平 + 当前运行态 + 多角色协作实况
+
+> 上一份接手增量停在 0.53.0（2026-11-30），而仓库已发布到 0.57.2（12-01…12-03 共 6 个版本）。
+> 只读本文的 Agent 会漏掉这 6 版。本节补齐差异与今天实测到的运行态；逐项细节以
+> `CHANGELOG.md` 为准，这里不复述实现。
+
+### 1. 这段时间交付了什么（版本 → 一句话）
+
+| 版本 | 日期 | 交付要点 | 标签 |
+|---|---|---|---|
+| 0.54.0 | 12-01 | 上传 verified 的 `selector`/`inputIndex` 通路；滑块 yidun / iframe / 真指针升级（152 工具） | `v0.54.0`（另有 `v0.54.0-docs.1`） |
+| 0.55.0 | 12-03 | 易盾滑块 CDP 截图兜底 + 选择器回归修复 + `assist` 模式（152） | `v0.55.0` |
+| 0.56.0 | 12-03 | 交互拟人化 `humanize`：逐字符输入 / 缓动滚动 / 节奏拖动（152，无新增工具） | `v0.56.0` |
+| 0.57.0 | 12-03 | 新增 `browser_interaction_context`（152 → **153**）；真实性契约 `authenticity.fabricated:false`；滑块与验证码停止分支改结构化 handoff（`blocking:false`、`decisionOwner:"calling agent"`） | `v0.57.0` |
+| 0.57.1 | 12-03 | 修 `anyChange` 单独期望永远无法满足；放行隐藏 file input 的 ref 上传 | `v0.57.1` |
+| 0.57.2 | 12-03 | 隐藏标签入场动画冻结诊断 `pausedMotion`/`pausedAnimation` + `nextStep` 解锁路由（153，无新增工具） | `v0.57.2` |
+
+全量回归随版本推进 1160 → 1189 → **1200 pass / 0 fail**（0.57.2）。
+注意 0.57.2 的 heartbeat 曾报 `verdict:"critical"`，起因是既有的 `host_lost`
+（`h-b76b872f85d347a49e00`，report_only），不是崩溃——今天该宿主已重新连上（见下）。
+
+### 2. 今天的运行态（实测，只读）
+
+- `node src/cli.js status`：pid **63788**，服务 / 插件 / 清单全 `0.57.2`，
+  `deploymentStale:false`、`extensionVersionSkew:false`、`actionRequired:[]`，
+  `hostsConnected:2`、`hostsDegraded:0`、`activeCount:0`、`queued:0`、**`tabLeases:[]`**。
+- `browser_health.toolSurface`：`toolCount:153`、`coreToolCount:24`、
+  `toolSurfaceHash:b077277379bd6fd4`、`staleToolSurface:false`、
+  `mcpVersion` = `repoVersionOnDisk` = `0.57.2`，MCP 进程起于 06:01:56Z。
+- `browser_hosts`：`h-0b47a521c4384e90beb4`（`generic`，chrome.exe，Chrome 156.0.8078.49，扩展 0.57.2）
+  = **`defaultHostId`**；`h-b76b872f85d347a49e00`（`agent_embedded`，ChatGPT.exe，Chrome 158.0.8127.108，扩展 0.57.2）
+  = `primaryHostId`。**内置浏览器又抢到了 primary**，省略 `hostId` 时务必以 `defaultHostId` 为准。
+- Qoder 侧接入形态：插件 `ai-browser-bridge@local 0.57.2`（`plugins/cache/local/…/0.57.2`），
+  注册表只有这一条；`~/.qoder/mcp.json` 里**没有**桥条目。详见
+  `docs/AGENT-REGISTRATION.md` §一.2（含对 2026-09-28 那节的纠正）。
+
+### 3. 多角色协作的真实缺口（本轮新证据，尚未动手）
+
+`.local/audit.jsonl` 全量 38,885 行：**38,829 行（99.85%）没有 `agent` 署名**，
+56 条署名里多数是测试夹具，16 条拒绝与夹具一致；`agents.json` 自 2026-10-08 建文件以来
+`agents:{}` 为空；`requireAgentIdentity:false`；`tabLeases:[]`。
+
+⇒ 桥的治理层（scope / 优先级 / tab 租约）**机制齐全但生产未用**。并发风险因此是实打实的：
+两个 Agent 可以在同一个 tab 上互相打断写操作，且双方都不知道对方存在。租约守卫确实生效
+（`src/server.js:2315` → `leases.guard` `src/leases.js:252` → `conflict` `src/leases.js:140`），
+但**没人 claim 就永远不会触发**。
+
+本轮只固化了约定与文档（`docs/AGENT-REGISTRATION.md` §一.7），
+**没有**替别人往 `agents.json` 写名单：登记本身不会新增约束（调用仍匿名走
+`registered:false, open:true`），只会让下一位读者误以为已治理。真正的下一步排序：
+
+1. 让各家客户端在调用里传**稳定的 `agent` 名**（这是 claim/renew/release 与归属审计的前提）；
+   约定见 `docs/AGENT-REGISTRATION.md` §一.7，名字与 AEP 身份对齐（`workbuddy` / `workbuddy3` /
+   `workbuddy_ai` / `workbuddyai` / `qoder` 是不同主体，别混用）。
+2. 需要限流或收口时再登记 scope，**必须显式带 `upload`**——
+   `DEFAULT_AGENT_SCOPES` 不含它（`src/policy.js:18` 与 `:40`），登记后上传会立刻
+   `agent_scope_denied`（`:170`），而 CNIPA / 政务类流程依赖上传。
+3. `requireAgentIdentity` 保持 false，除非用户明确要求并确认所有客户端已署名。
+
+### 4. 两处工具面口径修正（省下一位 Agent 两次试错）
+
+- `node src/cli.js call <TOOL> '<JSON>'` 的真实载荷在返回对象的 **`result`** 字段下，
+  顶层只有 `{"result": …}`；直接取 `j.version` / `j.hosts` 得到 `undefined` 不是服务异常。
+- `CHANGELOG.md` 「未发布 — Qoder 插件与全局连接器」段末尾那句
+  「`browser_health` 仍不返回 `toolSurfaceHash/staleToolSurface`，P0-0 的服务端自证字段尚未实现」
+  **已过期**：0.57.2 实测两字段都在（见上）。该段其余内容是 11-17/11-18 的历史记录，保留不改。
+
 ## 2026-11-30 接手增量（0.53.0，已部署）：锚点重定位（隐私 P 档）/ Markdown 导出
 
 - **触发**：用户调研 Scrapling 的「自适应选择器」后拍板「A：借鉴思想、不引入依赖」；锚点隐私档位 = P（仅哈希特征），Markdown 交付面 = 仅 `browser_read` 内联。
