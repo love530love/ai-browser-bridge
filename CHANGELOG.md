@@ -1,3 +1,23 @@
+## 0.57.2 文档增补 1 — 2026-12-06（**Agent 署名从「建议」升级为「每次调用都带」；纯文档，无版本升级，但需重启服务**）
+
+触发：同日 14:4x 的实测数据——`.local/audit.jsonl` 全量 38,885 行里 **38,829 行（99.85%）没有 `agent` 署名**，`agents.json` 自 2026-10-08 建文件起为空，`tabLeases:[]`。治理层（归属审计 / tab 租约 / agent scope）机制齐全却没人喂身份，于是两个 Agent 可以同时打同一个 tab 而互不知道。根因不在配置：`skills/ai-browser-bridge/SKILL.md` 只用一句「Use a stable agent identity and claim/renew/release the tab for multi-step shared workflows」带过，既没说**每次调用**都要带 `agent`，也没说读的就是这一个字段。
+
+### 改动（`skills/` 与 `docs/`，`src/` / `extension/` / `package.json` 未动）
+
+- **SKILL.md 该段重写为可执行规则**：每次调用都带 `agent`（归属/租约/scope 都读 `args.agent`，`src/server.js:541`；审计原样落 `src/server.js:788`）；名字用各家 AEP 登记身份且跨会话稳定，并点明 `qoder` / `workbuddy` / `workbuddy3` / `workbuddy_ai` / `workbuddyai` 是五个不同主体、不是别名；首次写该 tab 前 `browser_claim_tab {tabId, agent, wait:false}`（TTL 默认 120s，`src/leases.js:11`；同 agent 的后续写自动续 `src/leases.js:258-264`），收尾 release；`status:"waiting"` + `reason:"tab_write_lease_conflict"`（`src/leases.js:145`）是等待不是失败，按 `nextPollTool:"browser_tab_lease"`（`src/leases.js:157`）轮询后用**同名**重试，改名绕过等于两人同时打字。
+- **`docs/AGENT-REGISTRATION.md` §一.7 加第 0 条**（同上口径 + 99.85% 证据），并更正 §一.1 的服务进程行：14:40 记的 pid 63788 已被 pid **61004**（16:01:58 +0800）取代。
+- **`docs/AGENT-HANDOFF-HUMAN-UI.md` §2 补 16:2x 复核**：`.local/service-lifecycle.jsonl` 全量 **103 条 `service_started` 只配 18 条 `service_exited` / 18 条 `shutdown_requested`**（另 26 条 `restart_intent`）；今天六次起跑、六个不同父进程、零退出记录 ⇒ **`unrecorded_exit` 是常态不是崩溃证据**，但反过来 ledger 也不能当可靠退出证据用（写入点 `src/server.js:2738/2763/2774`，85/103 的运行没走到）。立案方向是先查「谁在反复拉起服务」，不是给 classify 加分支——本轮**未动手**。
+
+### 与 0.40.0 纯文档增补的差别（别再照抄那条结论）
+
+`skills/ai-browser-bridge/SKILL.md` 是 `computeBuildIdentity()` 的显式输入（`src/build-identity.js:11-12`），改它 **buildId 会变**，运行态随即 `build_stale`；而 0.40.0 那批只动 `docs/`，才写得出「无需重启服务」。本轮按发布同步规则走 `restart-service-when-idle --apply`，并在重启后核对 `buildIdCheck:"current"`。扩展内容未变、两宿主仍报 `extensionVersion:"0.57.2"`，因此**不重载扩展**（无 skew 就不做用户可见动作）。
+
+### 验收
+
+- 全量 `npm test`：**1200 pass / 0 fail / 0 cancelled**（与 0.57.2 基线同数，纯文档改动无用例增减；duration 147s）。
+- `sync-qoder-plugin.mjs`：`PLUGIN_SYNCED version=0.57.2`，`--check` → `PLUGIN_CHECK_OK version=0.57.2 skillFiles=1`，`--zip` → `qoder-plugin/dist/ai-browser-bridge-0.57.2.zip`（**23519 字节**，SHA256 `8dfb1a5fdf018bd23b8b5bb92483cc9c73fe1a34b5177f33b9e08729af3f841d`；发布前该版本资产是 23218 字节 / `06fe2083…`，本轮为同名覆盖，GitHub Release `v0.57.2` 的资产已重传并回读核对）。
+- **部署**：`restart-service-when-idle` 先 `dry_run`（`wouldRestart:true`，listener 61004 与 watchdog 42992 均 `identityVerified:true`，且当场证实 buildId 由 `e889e9ec…` 变 `320a5556…`），`--apply` → `status:"verified"`、intent `17161987-8584-447a-8298-6be3577f6e38`、newPid **57508**。20s 后复核：`buildIdCheck:"current"`、running == disk == `320a5556…`、`hostsConnected:2`、`hostsDegraded:0`、`activeCount:0`、`queued:0`、`tabLeases:[]`、`extensionVersionSkew:false`、`actionRequired:[]`、`upgradeRequired:false`。**未重载扩展**（扩展内容未变、两宿主仍报 0.57.2，无 skew 就不做用户可见动作）。
+- **顺手给 ledger 那条结论补了正证据**：受管重启落的是完整四连 `restart_intent` → `shutdown_requested` → `service_exited(exitCode 0)` → `service_started`（09:32:48.4 → 09:33:03）。所以「103 起 / 18 终」不是 handler 坏了，而是那 85 次运行**从外部被杀**（宿主控制台关闭 / 硬杀，Windows 下 atexit 不执行）。查「谁在反复拉起服务」时可按这个二分继续。
 ## 0.57.2 — 2026-12-03（**暂停动画诊断：overlaySettling/pausedAnimation 点明冻结场景并给出可用解锁式（153 工具，无新增工具）**）
 
 触发：后台优先实操暴露两条互相矛盾的错误建议。① 隐藏（最小化/遮挡）标签页里 antd/rc-motion 入场动画冻结在 `opacity:0`：`requestAnimationFrame` 不触发，`*-enter`/`*-appear` 类永不摘除，`browser_read` 只回 `overlaySettling` 并建议「等 300-500ms」，但等待永远无效。② `browser_click` 对「遮挡者是目标自己所在弹窗的 wrap（`div.ant-modal-wrap`、`targetInsideCoverDialog:true`）」回 `element_covered`，建议先 `browser_read` 弹窗，而弹窗内容因冻结动画读出来是空的，闭环失败。

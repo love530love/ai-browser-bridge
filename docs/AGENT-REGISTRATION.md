@@ -14,7 +14,7 @@
 | 扩展（两个宿主） | 均为 `0.57.2` | `browser_hosts` 的 `extensionVersion` |
 | Qoder 插件缓存 | `…\plugins\cache\local\ai-browser-bridge\0.57.2`，`installed_plugins_v2.json` 只有这一条 | 直接读记录 |
 | 工具面 | `toolCount:153`、`coreToolCount:24`、`staleToolSurface:false` | `browser_health.toolSurface` |
-| 服务进程 | pid 63788，`deploymentStale:false`、`extensionVersionSkew:false`、`actionRequired:[]` | `node src/cli.js status` |
+| 服务进程 | pid **61004**（16:01:58 +0800 起，取代 14:40 记录的 63788），`deploymentStale:false`、`extensionVersionSkew:false`、`actionRequired:[]`；上一进程 63788 在 ledger 里是 `unrecorded_exit`（无 exit/shutdown/intent 记录，属证据缺失，不等于崩溃），启动它的父进程 57676 已不存在 | `node src/cli.js status` / `service-history` |
 
 旧文档写的"20 个工具 / 0.3.0"已过期约 130 个工具，别再照它判断能力边界。
 `tools/list` 首批只是 core profile，**不在首批 ≠ 没有这个能力**（用
@@ -96,6 +96,13 @@ ChatGPT 的内置浏览器。规则：省略 `hostId` 时以 `defaultHostId` 为
 写 `.local/agents.json`，**下一次调用即生效，无需重启服务**（`src/cli.js:339-342`）。
 
 ### 7. 多角色共用一个 Chrome 的最小约定（今天就能用，不依赖登记）
+
+0. **每次调用都带 `agent`，不只是 claim 的时候**。归属审计、tab 租约、scope 判定读的都是
+   同一个入参字段（`src/server.js:541` 取 `args.agent`，`src/server.js:788` 原样写进
+   `.local/audit.jsonl`）；不带就是匿名——12-06 全量 38,885 行审计里 **99.85% 没有署名**，
+   这条约定缺的正是这一步。名字用各家在 AEP 的登记身份，跨会话保持稳定。
+   已同步写进 `skills/ai-browser-bridge/SKILL.md`（该文件是 `computeBuildIdentity()`
+   的契约输入，见 `src/build-identity.js:11-12`，改它会让运行态 `build_stale`）。
 
 1. **写前先 claim**：`browser_claim_tab {tabId, agent, wait:false}`。TTL 默认 120s
    （`src/leases.js:11`），自己的后续写操作会自动续（`src/leases.js:258-264`），

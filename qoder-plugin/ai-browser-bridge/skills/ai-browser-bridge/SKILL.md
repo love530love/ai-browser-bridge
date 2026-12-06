@@ -125,8 +125,18 @@ status. Stock changes, balance changes or a closed modal alone are insufficient.
 An uncertain outcome requires reconciliation before any retry, never a duplicate
 order. Existing user authorization remains valid within its original scope.
 
-Use a stable agent identity and claim/renew/release the tab for multi-step shared
-workflows. Under concurrency, call browser_agent_advice with goal, intended
+Pass `agent` on every call, not only on shared workflows: attribution, tab leases
+and agent scopes all read that one field, so an unnamed call cannot be traced back
+even when it writes. Use your own AEP identity name and keep it stable across
+sessions; `qoder`, `workbuddy`, `workbuddy3`, `workbuddy_ai` and `workbuddyai` are
+five different principals, not aliases of one another. Claim the tab before your
+first write on it with browser_claim_tab {tabId, agent, wait:false} (TTL 120s, the
+same agent's later writes renew it automatically), and release it when the work
+ends. status:"waiting" with reason:"tab_write_lease_conflict" is a wait, not a
+failure: poll browser_tab_lease and retry under the same name once the holder
+releases or expires. Renaming yourself to get around a lease is how two agents end
+up typing into one field.
+Under concurrency, call browser_agent_advice with goal, intended
 toolName and the previous reply as lastResult before queueing: it is local,
 read-only, never queued, and returns one decision, estimatedWaitMs, blockers and
 an executable nextStep. Follow its wait estimate instead of polling blindly; an
