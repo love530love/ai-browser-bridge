@@ -72,7 +72,7 @@ description: CSDN Markdown 编辑器自动发布的站点专用配方：区分�
 | `simulation-button`（隐藏） | 模拟/占位，点击**只触发自动保存** | **不要点**；§0.1 已证伪，勿作为兜底 |
 | 其它「保存」「存草稿」「下一步」 | 草稿链路 | 不要与发布混为一谈 |
 
-多个候选时取弹窗底部纵向位置最靠下的那个，但**前提是候选唯一且文本精确**；命中多个精确候选、文本相似或共享父容器时**拒绝点击**，不按几何顺序猜。定位顺序建议：`browser_observe` 看清弹窗层级 → `browser_find_element` 按可访问名「发布文章」找 → 复核 tag/class 含 `btn-b-red` 且可见 → 用 `browser_click_verified` 之类的 `_verified` 变体派发 → **立刻回读 URL 与提示**。
+**候选消歧（2026-11-28 本机实测修正，勿回退）**：先按 class 含 `btn-b-red` 过滤，再按纵向 y 取最大者。`button.btn-publish`（class 无 `btn-b-red`，y≈865）是顶层草稿陷阱，明确排除；真按钮是 `button.btn-b-red.ml16`（y≈850）。**不要沿用旧规则「取最靠下」或「命中多个精确候选就拒绝点击」**——页面上同时存在两个文本精确「发布文章」且都可见，旧规则会误点或拒点。定位顺序：`browser_observe` 看清弹窗层级 → `browser_find_element` 按可访问名「发布文章」找 → 复核 class 含 `btn-b-red` 且可见 → 用 `browser_click_verified` 之类的 `_verified` 变体派发 → **立刻回读 URL 与提示**。
 
 注意弹窗常挂到 `<body>` 末尾；后台标签上 `animationend` 等离场动画可能不触发，残留遮罩会拦截点击且不报错（同类坑见 [`skills/cnipa-trademark-online/SKILL.md`](../cnipa-trademark-online/SKILL.md) §2 的 antd Modal 条目）。先确认没有残留 `.cfw-modal` 遮罩再点。
 
@@ -84,7 +84,7 @@ description: CSDN Markdown 编辑器自动发布的站点专用配方：区分�
 |---|---|---|---|
 | AI 摘要闸门 | `button.btn-getdistill` | 生成结果可能判内容不合规（侧栏「抱歉 / 无法回答 / 不符合规范 / 违规」），此时应**停止发布** | 生成后摘要长度显著增加，且无不合规提示 |
 | 摘要 | `div.desc-box textarea` | **少于 10 字静默阻塞**，页面可能不报错 | 回读长度 ≥ 10 |
-| 文章标签 | `input.tag__option-chk` | 空标签阻断 | 回读数量 ≥ 1 |
+| 文章标签 | `button.tag__btn-tag`（「添加文章标签」）→ `.mark_selection_box` 输入框（placeholder「请输入文字搜索，Enter键入可添加自定义标签」）→ 精确联想项或 Enter 添加自定义标签 → 回读 `.mark_selection_title_el_tag .el-tag` | **`input.tag__option-chk` 是分类专栏，不是文章标签**（2026-11-28 实测：用错导致标签为空被静默拦截） | 回读 `.mark_selection_title_el_tag .el-tag` 数量 ≥ 1，且与预期标签一致 |
 | 创作声明 | `.creation-statement-select` → 可见下拉项 | 未选阻断 | 回读选项状态 |
 | 封面 | `.cover-upload-box input[type=file]` → `.vicp-operate-btn` | `og:image` 封面来源，别以为可留空 | 回读 `.container-coverimage-box img` 的 src 指向 `i-blog.csdnimg.cn` |
 | 内容 | 长文含代码块、引用框、本地配图 | 配图要先走上传 | 线上图片齐全、无空链接；桥的上传通道见 [`skills/ai-browser-bridge/SKILL.md`](../ai-browser-bridge/SKILL.md) 与 `src/upload-mime.js`（0.38.0） |
@@ -105,9 +105,9 @@ description: CSDN Markdown 编辑器自动发布的站点专用配方：区分�
 
 ## 5. 原生插图流程（保持 Markdown 图片链接语义）
 
-1. 定位目标章节的 `.cledit-section` 块，把光标移到块首（现场做法是点块首偏移后按 `Home`）。
+1. 定位目标章节的 `.cledit-section` 块：**插入前先对该块调用 `scrollIntoView({block:'center'})` 把目标滚到视口中央再取 rect**（2026-11-28 实测：不滚会插到文档最顶部），然后把光标移到块首（现场做法是点块首偏移后按 `Home`）。
 2. 触发图片按钮，选中 **`div.uploadPicture input[type=file]`** 上传；`input.cfw-file-input` 是红鲱鱼。
-3. 等 `pre.editor__inner` 的 innerText 出现新增 `https://i-blog.csdnimg.cn/…` 图片链接；收起弹层（现场用 `Esc`）。
+3. 等 `pre.editor__inner` 的 innerText 出现新增 `https://i-blog.csdnimg.cn/…` 图片链接，并**等弹窗自动关闭**；**不按 `Esc`**（2026-11-28 实测：Esc 会把已插入图片退回占位符，img 从 1→0；随后 Ctrl+Z 一次只恢复 markdown、两次清空正文）。若弹窗未自动关闭，重新 `browser_observe` 看清状态后再决定，不要靠键盘盲操作。
 4. 位置校验：新图片所在 section 的索引应为「目标标题 section 索引 − 1」，按 section 顺序验证。**这是现场文字规则，未在脚本中找到对应实现**，属待实现校验，不要写成已自动化。
 5. **全程不重新导入正文**；插图完成后检查线上图片数量与空链接数量，不满足就跳过发布。
 
