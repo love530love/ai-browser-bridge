@@ -1,3 +1,31 @@
+## 0.58.0 文档增补 1 — 2026-12-18（**2 小时静默退出源确认：WorkBuddy AI 国际版白天 2 小时孤儿巡检误杀 detached 启动的 bridge 服务；新增 `scripts/bridge-guard.ps1` 并接入清理器；纯文档+运维脚本，无版本升级，服务/插件无需同步**）
+
+触发：用户推断「2 小时节律应是 WorkBuddy AI 国际版白天 2 小时清理任务误清理」。同日只读核查**确认属实**，本条更正上方 0.58.0 的「未决」一项；完整证据链与验证记录见 [`docs/FIELD-REPORT-20261218-cnipa-fee-payment.md`](docs/FIELD-REPORT-20261218-cnipa-fee-payment.md) §九。
+
+### 根因（证据摘要）
+
+- **调度源**：WorkBuddy AI 工作区 `C:\Users\love\WorkBuddy AI\2026-10-12-09-42-55`，自动化 id `b3dc4c24-25c4-42e1-9239-a40cd8112173`；其 `memory.md` 记录白天约 2 小时一轮「巡检完成 / 孤儿 N 个 (node…) 已杀」（12-17 08:04、10:07、12:01、14:03、16:00、18:01、20:01；12-18 08:42–08:55、09:00、10:02）。
+- **执行链**：`run-cleanup.cmd` → `run-zombie-cleanup.ps1` → `C:\Users\love\kill-zombie-procs.ps1 -Kill -Brief`（工作区日志 `...\logs\2026-12-17\2026-10-12-09-42-55__b8b6bf9f69362050628b11fae23f9f56.log`：10:08:24 Bash 调 powershell 被安全策略拦下，10:08:34 改 PowerShell 工具执行；10:09:13 日志出现 `MCP server ai-browser-bridge is unavailable`）。该脚本 `Test-Orphan` 把「`ppid > 4` 且 `ppid` 不在 Toolhelp 快照」的 `conhost/node/cmd/python/python3/pythonw/bash/sh` 判为孤儿，`[ZT]::Kill` 用 `TerminateProcess(h,1)` 结束；原保护名单只有自身祖先链与 ComfyUI。
+- **命中原因**：bridge 服务 `node src/server.js` 按设计 detached 启动（`src/instance-manager.js:55-59` `detached:true`；`start.ps1` `Start-Process` 后启动器退出），ppid 天生已死（实测 pid 31800 → ppid 19760 不存在）。每轮被杀 → `.local/service-lifecycle.jsonl` 记 `unrecorded_exit`；负责拉起的是 pwsh 看门狗（不在清理目标名单），故 10–20 秒后自愈。
+- **账本对齐**（UTC 换算 +0800，全部 `unrecorded_exit`）：12-17 08:02:09/08:04:47/08:07:55/08:08:49、10:08:51、12:01:26、14:03:29、16:01:10、18:01:16、20:01:32、22:03:40；12-18 08:54:27、08:55:30、08:55:48、08:56:27、09:00:59、10:02:54。**直接交叉实证**：12-18 10:02:36 清理日志 `ORPHANS = 4` 列出 `node pid=80004 start=12-18 09:00` 并 `KILLED = 4`，而账本里 pid 80004 正是 09:00:59 拉起的服务实例、18 秒后被 pid 8656 接替。10:09:15 的 `idle_restart`（8656 → 31800，0.58.0）是人工部署 `planned_restart`。
+- **排除**：`reap-stale-mcp.ps1` 不匹配 `src/server.js`；`reap-duplicate-mcp.py` 对单实例 bridge 服务无候选。
+
+### 改动（`scripts/` 与 `docs/`，`src/` / `extension/` / `skills/` / 版本号未动）
+
+- **新增 `scripts/bridge-guard.ps1`**（纯 ASCII，仿 `C:\Users\love\comfy-guard.ps1`）：锚点 = bridge 端口（`.local/config.json` 的 `port`，默认 19387）的 TCP LISTEN 进程，或命令行同时含仓库路径/`ai-browser-bridge` 与 `src/server.js` 的 node 进程；再取祖先/后代闭包（启动时间校验防 pid 复用）。`src/mcp.js` 适配器不设锚；普通 node 仍可被清理。提供 `Get-BridgeGuardPids` / `Format-BridgeGuardLine`。
+- **本机 `C:\Users\love\kill-zombie-procs.ps1` 接入**（备份 `kill-zombie-procs.ps1.bak-20261218`，14889 字节，SHA256 `92b07927f358000c85b238a775791a542223d61d070549cd83764991e868c31f`）：ComfyUI guard 之后调用 bridge guard，pid 并入 `$protected`，日志记 `BRIDGE_GUARD = N  seeds[...]`；与 ComfyUI 一致，脚本缺失/异常时明确记 `AI Browser Bridge is NOT protected this round`。
+- **文档**：现场报告 §八 §二.2 行改为已确认并追加 §九；README 0.58.0 段末「未决」句改为已闭环；`coordination/PROJECT-POLICY.md` §10 对应条目标记已处置。
+
+### 验证
+
+- PowerShell 5.1 `Parser::ParseFile`：`ZOMBIE_PARSE_OK`、`GUARD_PARSE_OK`。
+- 单独运行 guard：`BRIDGE_GUARD = 2  seeds[31800=port19387]`（锚点 31800 + conhost 35752；探测 23 个 node 进程）。
+- 10:32:50 以 `-Brief`（无 `-Kill`，无副作用）跑完整清理器：`BRIDGE_GUARD = 2  seeds[31800=port19387]`、`scanned=161 alive(ok)=150 skipped_protected=10`、`ORPHANS = 1`（为另一条 10:02 的 node pid 30564，不含 31800）；测试后把 `%TEMP%\zombie-procs.log` 的 LastWriteTime 恢复为 10:02:49，不影响下一轮时段门控。服务 pid 31800、看门狗 33496 `state:"connected"` 均正常。
+
+### 发布面
+
+- `computeBuildIdentity` 输入不含 `scripts/` 与 `docs/`：buildId 不变，**无需重启服务、重载扩展、重装插件或重发 Release**；版本号仍为 0.58.0。
+
 ## 0.58.0 — 2026-12-18（**CNIPA 缴费现场报告修复：断连短退避重试、截图/eval 大结果落盘、导航打断带回 tabUrlNow、/status eventLoopDelay（153 工具，无新增）**）
 
 触发：[`docs/FIELD-REPORT-20261218-cnipa-fee-payment.md`](docs/FIELD-REPORT-20261218-cnipa-fee-payment.md)（`d7ec2c7`）——0.57.2 实跑 CNIPA 缴费时，服务 5 连静默重启把 `service-down` 丢进调用链中间；三张证据截图只能读 agentToken 直连 `/call` 落盘；`browser_eval` 的 8000 字符硬顶截断 31k/61k 字符的二维码 dataURL；`browser_eval_verified` 被导航打断时回执没有「现在在哪」。本版把报告六项全部落地；2 小时节律的退出源仍未找到（见下）。

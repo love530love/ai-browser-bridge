@@ -146,6 +146,6 @@ workbuddyai / hal / codebuddy_cn / qoder_cn 等在那儿互派工）。本区只
 - `/status` 顶层 `connected` / `extensionOwner` 仍是 primary 聚合，未按 `hostId` 拆分（P2）；但无 `hostId` 命令已按推荐/默认宿主路由。
 - 扩展错误列表已增加只读 `browser_extension_errors action:"read"`，并覆盖“无页面证据不得判 clean”的契约测试（P1 关闭；真机结果 `empty`）。
 - 隐藏文档 rAF 兜底已有运行时断言（`test/visibility-runtime.test.js`），可复核是否充分。
-- 心跳 automation 与"每 2 小时孤儿巡检"两条定时任务触发点可能重合，后者不属本项目，待操作员决定。
+- ~~心跳 automation 与"每 2 小时孤儿巡检"两条定时任务触发点可能重合，后者不属本项目，待操作员决定。~~ **已确认并处置（2026-12-18）**：2 小时孤儿巡检即 WorkBuddy AI 国际版工作区自动化 `b3dc4c24-25c4-42e1-9239-a40cd8112173`，其 `kill-zombie-procs.ps1` 把 detached 启动的 bridge 服务当孤儿 `TerminateProcess`；已新增 `scripts/bridge-guard.ps1` 并在本机清理器接入保护，证据见 `docs/FIELD-REPORT-20261218-cnipa-fee-payment.md` §九。
 - 看门狗存活性是否纳入巡检证据 / 自愈白名单，待操作员决定。
 - `usage` 汇总只含工具/宿主/分类/耗时；如需按站点或任务维度统计，必须另行设计脱敏边界（不在当前范围）。
