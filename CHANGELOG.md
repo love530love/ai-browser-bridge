@@ -32,7 +32,8 @@
 
 ### 远端发布（GitHub Release `v0.58.0`）
 
-- 资产 `ai-browser-bridge-0.58.0.zip`（**23952 字节**，SHA256 `48f30a4e890da9b2575764b0c8b6a7f1b22612bbb788bd0dd1958a3288b162ab`）；安装命令 `qoder plugin install https://github.com/love530love/ai-browser-bridge/releases/download/v0.58.0/ai-browser-bridge-0.58.0.zip --scope user`。
+- Release：<https://github.com/love530love/ai-browser-bridge/releases/tag/v0.58.0>；资产 `ai-browser-bridge-0.58.0.zip`（**23952 字节**，SHA256 `48f30a4e890da9b2575764b0c8b6a7f1b22612bbb788bd0dd1958a3288b162ab`，`state:"uploaded"`）；`gh release download` 回读副本与本地 `cmp` 逐字节一致（BYTE_IDENTICAL）。
+- 安装命令：`qoder plugin install https://github.com/love530love/ai-browser-bridge/releases/download/v0.58.0/ai-browser-bridge-0.58.0.zip --scope user`。
 
 ## 0.57.2 文档增补 1 — 2026-12-06（**Agent 署名从「建议」升级为「每次调用都带」；纯文档，无版本升级，但需重启服务**）
 
