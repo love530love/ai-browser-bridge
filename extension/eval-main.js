@@ -40,6 +40,9 @@ export function evalInPage(expression, options) {
   var opts = options || {};
   var guard = opts.readOnly === true;
   var maxPreview = Number(opts.maxPreviewChars) > 0 ? Number(opts.maxPreviewChars) : 8000;
+  // A caller that asked for a file result gets a much larger preview budget;
+  // collections scale with it instead of staying pinned at the inline cap.
+  var maxItems = maxPreview > 8000 ? 1000 : 40;
   var startedAt = (globalThis.performance && performance.now) ? performance.now() : Date.now();
   var g = globalThis;
   var bind = function (fn) { return typeof fn === 'function' ? fn.bind(g) : fn; };
@@ -117,13 +120,13 @@ export function evalInPage(expression, options) {
     }
     if (typeof NodeList !== 'undefined' && (value instanceof NodeList || value instanceof HTMLCollection)) {
       var items = [];
-      for (var i = 0; i < value.length && i < 40; i++) items.push(describeNode(value[i]));
+      for (var i = 0; i < value.length && i < maxItems; i++) items.push(describeNode(value[i]));
       return { type: 'collection', text: JSON.stringify({ length: value.length, shown: items.length, items: items }), json: false };
     }
     if (Array.isArray(value)) {
       if (depth >= 3) return { type: 'array', text: JSON.stringify('[array length ' + value.length + ']'), json: false };
       var list = [];
-      for (var k = 0; k < value.length && k < 40; k++) list.push(JSON.parse(preview(value[k], depth + 1).text || 'null'));
+      for (var k = 0; k < value.length && k < maxItems; k++) list.push(JSON.parse(preview(value[k], depth + 1).text || 'null'));
       return { type: 'array', text: JSON.stringify({ length: value.length, shown: list.length, items: list }), json: false };
     }
     if (depth >= 3) return { type: 'object', text: JSON.stringify('[object ' + Object.prototype.toString.call(value) + ']'), json: false };
@@ -205,3 +208,7 @@ export function evalInPage(expression, options) {
 // Kept next to the function so the two cannot drift: the worker uses this to
 // decide whether a reply can be parsed back into a value.
 export const EVAL_MAX_EXPRESSION_CHARS = 200000;
+// Upper bound for a result written to a file by browser_eval resultPath. A QR
+// dataURL is ~61k chars; 2M leaves room for page HTML or a JSON dump without
+// turning one eval into an unbounded websocket frame.
+export const EVAL_MAX_RESULT_CHARS = 2000000;

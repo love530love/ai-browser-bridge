@@ -20,7 +20,8 @@ import { reuseKey, samePage, visibleTab, isInternalPage, describeTab, createTabO
 import { RECEIPT_TOOLS, DEDUPE_TOOLS, DUPLICATE_WINDOW_MS, duplicateKey, describeChange, suppressionResult } from './receipt.js';
 import { applyObserveBudget } from './observe-budget.js';
 import { digestState } from './state-digest.js';
-import { evalInPage, EVAL_MAX_EXPRESSION_CHARS } from './eval-main.js';
+import { evalInPage, EVAL_MAX_EXPRESSION_CHARS, EVAL_MAX_RESULT_CHARS } from './eval-main.js';
+import { urlAfterSettle } from './navigation-settle.js';
 
 // Recent dispatched actions, keyed by tool + tab + page state + arguments. Lives
 // for the worker lifetime on purpose: an extension reload clears it, and a
@@ -1234,6 +1235,27 @@ async function execute(name, args, commandContext = { socket, epoch: connectionE
     if (result?.result == null) throw new Error('No page result. Inspect page before retrying.');
     return result.result;
   }
+  // After a verified action's own verification is interrupted, the navigation it
+  // started may commit a moment later. Wait one bounded settle window on
+  // chrome.tabs.onUpdated and report where the tab is now, instead of comparing
+  // the URL once at the instant the old document died.
+  const tabUrlAfterSettle = (urlBefore, options = {}) => urlAfterSettle({
+    urlBefore,
+    tabId: tab.id,
+    waitMs: options.waitMs,
+    until: options.until,
+    readUrl: () => chrome.tabs.get(tab.id).then(now => now?.url ?? null).catch(() => null),
+    subscribe: listener => {
+      const handler = (changedTabId, changeInfo) => listener(changedTabId, changeInfo);
+      chrome.tabs.onUpdated.addListener(handler);
+      return () => chrome.tabs.onUpdated.removeListener(handler);
+    }
+  });
+  const navigationAfterSettle = async urlBefore => {
+    const settled = await tabUrlAfterSettle(urlBefore);
+    const urlNow = settled.url ?? null;
+    return { urlNow, moved: Boolean(urlBefore && urlNow && urlNow !== urlBefore) };
+  };
   async function pointerForeground({ afterMove = false, invalidateCoordinate = false, requireForeground = false } = {}) {
     const commandActive = await commandStillActive();
     const currentTab = await chrome.tabs.get(tab.id);
@@ -2101,10 +2123,14 @@ async function execute(name, args, commandContext = { socket, epoch: connectionE
         recommendedNextAction: 'The page is already at the target URL. No navigation was dispatched.' };
     }
     await chrome.tabs.update(tab.id, { url: checkedUrl(args.url, config) });
-    const urlAfter = (await chrome.tabs.get(tab.id).catch(() => null))?.url ?? null;
+    // The tab URL changes when the new document commits, which can be well
+    // after update() resolves. Wait a bounded window for the commit so a slow
+    // start is not reported as "not observed", and still say where the tab is.
+    const settled = await tabUrlAfterSettle(urlBefore, { waitMs: 2000, until: url => url.includes(args.expectUrlContains) });
+    const urlAfter = settled.url;
     if (!urlAfter || !urlAfter.includes(args.expectUrlContains)) {
-      return { navigating: true, verification: { status: 'not_observed', checks: { urlContains: false }, elapsedMs: 0 }, status: 'uncertain',
-        reason: 'navigation_url_not_observed', dispatched: true, retryable: false,
+      return { navigating: true, verification: { status: 'not_observed', checks: { urlContains: false }, elapsedMs: settled.waitedMs }, status: 'uncertain',
+        reason: 'navigation_url_not_observed', dispatched: true, retryable: false, tabUrlNow: urlAfter ?? null,
         recommendedNextAction: 'The navigation was dispatched but the expected URL was not observed. Re-observe the tab to see where it landed.' };
     }
     return { navigating: true, verification: { status: 'success', checks: { urlContains: true }, elapsedMs: 0 }, status: 'success', dispatched: true, retryable: false };
@@ -2123,12 +2149,14 @@ async function execute(name, args, commandContext = { socket, epoch: connectionE
     }
     if (!(await commandStillActive())) return { status: 'waiting', retryable: true, reason: 'bridge_command_cancelled_or_disconnected', dispatched: false, nextPollTool: 'browser_health' };
     const urlBefore = (await chrome.tabs.get(tab.id).catch(() => null))?.url ?? null;
+    let urlNow = urlBefore;
     const movedResult = async () => {
       if (urlBefore === null) return null;
-      const urlAfter = (await chrome.tabs.get(tab.id).catch(() => null))?.url ?? null;
-      if (!urlAfter || urlAfter === urlBefore) return null;
+      const settled = await navigationAfterSettle(urlBefore);
+      if (settled.urlNow) urlNow = settled.urlNow;
+      if (!settled.moved) return null;
       return { status: 'navigated', dispatched: true, retryable: false, outcome: 'navigated',
-        navigation: { from: urlBefore, to: urlAfter }, reason: 'document_replaced_by_navigation',
+        navigation: { from: urlBefore, to: urlNow }, reason: 'document_replaced_by_navigation',
         recommendedNextAction: 'The action navigated, which is the evidence it was dispatched; the old document that held the expectation is gone. Confirm the outcome on the new page; do not repeat the action.' };
     };
     const baseResult = await runBrowserAction(args);
@@ -2149,14 +2177,14 @@ async function execute(name, args, commandContext = { socket, epoch: connectionE
       const moved = await movedResult();
       if (moved) return { ...baseResult, ...moved };
       return { ...baseResult, status: 'uncertain', dispatched: true, retryable: false,
-        reason: 'verification_interrupted_after_dispatch',
+        reason: 'verification_interrupted_after_dispatch', tabUrlNow: urlNow ?? null,
         recommendedNextAction: 'The action was dispatched but page verification was interrupted. Re-observe and independently verify the outcome; do not repeat the action.' };
     }
     if (verification?.status !== 'success') {
       const moved = await movedResult();
       if (moved) return { ...baseResult, ...moved };
       return { ...baseResult, verification: { ...verification, status: 'not_observed' }, status: 'uncertain', outcome: 'no_change',
-        reason: 'expected_outcome_not_observed', dispatched: true, retryable: false,
+        reason: 'expected_outcome_not_observed', dispatched: true, retryable: false, tabUrlNow: urlNow ?? null,
         recommendedNextAction: 'The action was dispatched, but the expected outcome was not observed. Re-observe and verify independently. Do not repeat the action.' };
     }
     const outcome = verification.change?.changed
@@ -2256,9 +2284,13 @@ async function execute(name, args, commandContext = { socket, epoch: connectionE
     if (expression.length > EVAL_MAX_EXPRESSION_CHARS) {
       throw new Error(`browser_eval expression is ${expression.length} characters, over the ${EVAL_MAX_EXPRESSION_CHARS} limit. It was not truncated: a truncated expression would run as a different program.`);
     }
+    // resultPath means the service will write the value to a file, so the
+    // small inline preview cap must not clip it first: the full result crosses
+    // the socket (bounded by EVAL_MAX_RESULT_CHARS) and the reply stays short.
+    const wantsResultFile = typeof args.resultPath === 'string' && args.resultPath.trim() !== '';
     return await evalExpression(expression, {
       readOnly: args.mode !== 'write',
-      maxPreviewChars: Math.min(8000, Math.max(200, Number(args.maxChars) || 4000))
+      maxPreviewChars: wantsResultFile ? EVAL_MAX_RESULT_CHARS : Math.min(8000, Math.max(200, Number(args.maxChars) || 4000))
     });
   }
   if (name === 'browser_eval_verified') {
@@ -2279,12 +2311,14 @@ async function execute(name, args, commandContext = { socket, epoch: connectionE
     }
     if (!(await commandStillActive())) return { status: 'waiting', retryable: true, reason: 'bridge_command_cancelled_or_disconnected', dispatched: false, nextPollTool: 'browser_health' };
     const urlBefore = (await chrome.tabs.get(tab.id).catch(() => null))?.url ?? null;
+    let urlNow = urlBefore;
     const movedResult = async () => {
       if (urlBefore === null) return null;
-      const urlAfter = (await chrome.tabs.get(tab.id).catch(() => null))?.url ?? null;
-      if (!urlAfter || urlAfter === urlBefore) return null;
+      const settled = await navigationAfterSettle(urlBefore);
+      if (settled.urlNow) urlNow = settled.urlNow;
+      if (!settled.moved) return null;
       return { status: 'navigated', dispatched: true, retryable: false, mechanism: 'js_eval', outcome: 'navigated',
-        navigation: { from: urlBefore, to: urlAfter }, reason: 'document_replaced_by_navigation',
+        navigation: { from: urlBefore, to: urlNow }, reason: 'document_replaced_by_navigation',
         recommendedNextAction: 'The eval navigated, which is the evidence it was dispatched; the old document that held the expectation is gone. Confirm the outcome on the new page; do not repeat the eval.' };
     };
     const evaluation = await evalExpression(expression, { readOnly: false, maxPreviewChars: 4000 });
@@ -2295,6 +2329,7 @@ async function execute(name, args, commandContext = { socket, epoch: connectionE
       // partially run before the throw, so this is uncertain, never failed.
       return { ...evaluation, status: 'uncertain', dispatched: true, retryable: false, mechanism: 'js_eval',
         reason: evaluation?.reason === 'expression_threw' ? 'eval_threw_after_dispatch' : (evaluation?.reason || 'eval_outcome_unknown'),
+        tabUrlNow: urlNow ?? null,
         recommendedNextAction: 'The expression was dispatched and its result is unknown or it threw after starting. Re-observe the page and verify the outcome before any new write; do not replay it.' };
     }
     let verification;
@@ -2309,13 +2344,15 @@ async function execute(name, args, commandContext = { socket, epoch: connectionE
       const moved = await movedResult();
       if (moved) return moved;
       return { status: 'uncertain', dispatched: true, retryable: false, mechanism: 'js_eval',
-        reason: 'verification_interrupted_after_dispatch',
+        reason: 'verification_interrupted_after_dispatch', tabUrlNow: urlNow ?? null,
         recommendedNextAction: 'The eval ran but page verification was interrupted. Re-observe and independently verify the outcome; do not repeat the eval.' };
     }
     if (verification?.status !== 'success') {
+      const moved = await movedResult();
+      if (moved) return moved;
       return { status: 'uncertain', dispatched: true, retryable: false, mechanism: 'js_eval', outcome: 'no_change',
         verification: { ...verification, status: 'not_observed' },
-        reason: 'expected_outcome_not_observed',
+        reason: 'expected_outcome_not_observed', tabUrlNow: urlNow ?? null,
         recommendedNextAction: 'The eval was dispatched but its expected outcome was not observed. Re-observe and verify independently; do not repeat the eval.' };
     }
     const outcome = verification.change?.changed
@@ -2435,9 +2472,12 @@ async function execute(name, args, commandContext = { socket, epoch: connectionE
     const urlBefore = name === 'browser_click_verified'
       ? (await chrome.tabs.get(tab.id).catch(() => null))?.url ?? null
       : null;
+    let urlAfterSettled = urlBefore;
     const asNavigated = async outcome => {
       if (urlBefore === null || outcome?.status === 'success') return outcome;
-      const urlAfter = (await chrome.tabs.get(tab.id).catch(() => null))?.url ?? null;
+      const settled = await navigationAfterSettle(urlBefore);
+      if (settled.urlNow) urlAfterSettled = settled.urlNow;
+      const urlAfter = urlAfterSettled;
       if (!urlAfter || urlAfter === urlBefore) return outcome;
       return { ...(outcome ?? {}), status: 'navigated', dispatched: outcome?.dispatched ?? true, retryable: false,
         outcome: 'navigated',

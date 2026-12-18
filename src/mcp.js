@@ -10,11 +10,14 @@ import { AGENT_CONTRACT, CONTRACT_URI, CAPABILITY_URI, INITIALIZE_INSTRUCTIONS }
 import { createAdapterRegistry } from './adapter-registry.js';
 import { createParentGuard } from './mcp-parent-guard.js';
 import {
-  listToolsOrdered, toolSurfaceMeta, searchTools, getToolSchema, capabilityManifest, errorSurfaceFields
+  listToolsForProfile, toolSurfaceMeta, searchTools, getToolSchema, capabilityManifest, errorSurfaceFields
 } from './tool-surface.js';
 
 const server = new Server({ name: 'ai-browser-bridge', version: VERSION }, { capabilities: { tools: {}, resources: {} }, instructions: INITIALIZE_INSTRUCTIONS });
-server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: listToolsOrdered(), _meta: { toolSurface: toolSurfaceMeta() } }));
+// AIB_MCP_TOOL_PROFILE=core lists only the 24 core tools; the full catalogue
+// stays reachable through browser_tool_search and browser_tool_schema, which
+// are themselves core tools.
+server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: listToolsForProfile(process.env.AIB_MCP_TOOL_PROFILE), _meta: { toolSurface: toolSurfaceMeta() } }));
 server.setRequestHandler(ListResourcesRequestSchema, async () => ({ resources: [
   { uri: CONTRACT_URI, name: 'ai-browser-bridge', description: 'Full browser operating skill. Initialization instructions carry the compact contract.', mimeType: 'text/markdown' },
   { uri: CAPABILITY_URI, name: 'ai-browser-bridge-capabilities', description: 'Machine-readable capability manifest: tool count, core profile, groups, discovery order and integrity stops.', mimeType: 'application/json' }

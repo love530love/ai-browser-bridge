@@ -1,7 +1,8 @@
 import http from 'node:http';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync } from 'node:fs';
-import { basename, extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { pathToFileURL } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { loadConfig, configPath, DEFAULT_UPLOAD_MAX_BYTES, ROOT, stateDir } from './config.js';
@@ -173,6 +174,19 @@ export function createBridge(config, { audit = () => {}, timeoutMs = 20000, mode
       return { ...uploadPolicy, source: `startup snapshot (config.json unreadable: ${error.message})` };
     }
   }
+  // Event-loop delay answers "busy or dead?" from /status: both the watchdog
+  // probe and client timeouts fire when one long synchronous task (a huge
+  // screenshot or eval payload) stalls the loop. Reporting the measured delay
+  // separates a slow but alive service from a vanished process.
+  const loopDelay = monitorEventLoopDelay({ resolution: 20 });
+  try { loopDelay.enable(); } catch { /* monitoring is optional */ }
+  const eventLoopSnapshot = () => {
+    try {
+      if (!loopDelay.count) return { resolutionMs: 20, samples: 0 };
+      const ms = ns => Math.round((ns / 1e6) * 10) / 10;
+      return { resolutionMs: 20, samples: loopDelay.count, meanMs: ms(loopDelay.mean), p99Ms: ms(loopDelay.percentile(99)), maxMs: ms(loopDelay.max) };
+    } catch { return null; }
+  };
   let extension = null;
   let current = null;
   // `extension` and the version fields are mirrors of the primary host so that
@@ -632,6 +646,7 @@ export function createBridge(config, { audit = () => {}, timeoutMs = 20000, mode
     active: current ? { id: current.id, tool: current.name, priority: current.priorityName, ageMs: Date.now() - current.created, readOnly: !!current.tool.annotations?.readOnlyHint, tabId: Number.isInteger(current.args?.tabId) ? current.args.tabId : null } : null,
     queuedJobs: queue.map((job, index) => ({ index, id: job.id, tool: job.name, priority: job.priorityName, ageMs: Date.now() - job.created, readOnly: !!job.tool.annotations?.readOnlyHint, tabId: job.args.tabId ?? null, hostId: job.hostId ?? null, agent: job.args.agent ?? null, conflictEvidence: !!job.conflictEvidence })),
     toolDurations: durationSnapshot(),
+    eventLoopDelay: eventLoopSnapshot(),
     taskLease: lease,
     desktopOperation: desktopOperation ? { tool: desktopOperation.tool, ageMs: Date.now() - desktopOperation.startedAt } : null,
     uploadRoots: liveUploadPolicy().value.uploadRoots.length,
@@ -1012,6 +1027,87 @@ export function createBridge(config, { audit = () => {}, timeoutMs = 20000, mode
       uploadMaxBytes, configSource: policy.source,
       size: stat.size, sha256: actualSha, data: bytes.toString('base64')
     };
+  }
+  // browser_screenshot / browser_capture_element savePath and browser_eval
+  // resultPath write a produced artifact to disk. The target is checked with the
+  // same upload allowlist as browser_upload: an absolute path whose real parent
+  // directory sits under a configured upload root, never a symlink, never a
+  // directory, and never an existing file unless overwrite:true. Checking happens
+  // before the job is queued so a doomed path costs no capture and no queue slot.
+  function saveTarget(rawPath, { field = 'savePath', overwrite = false } = {}) {
+    if (typeof rawPath !== 'string' || !rawPath.trim()) {
+      return { ok: false, reason: 'save_path_invalid', message: `${field} must be a non-empty string path.` };
+    }
+    if (!isAbsolute(rawPath)) {
+      return { ok: false, reason: 'save_path_not_absolute', message: `${field} must be an absolute path: ${rawPath}` };
+    }
+    const absolute = resolve(rawPath);
+    const parentRaw = dirname(absolute);
+    let parent;
+    try { parent = realpathSync(parentRaw); }
+    catch { return { ok: false, reason: 'save_dir_missing', message: `The directory for ${field} does not exist: ${parentRaw}` }; }
+    const path = join(parent, basename(absolute));
+    const policy = liveUploadPolicy();
+    const allowed = (policy.value.uploadRoots ?? []).some(root => {
+      let base;
+      try { base = realpathSync(resolve(root)); }
+      catch { return false; }
+      const rel = relative(base, path);
+      return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+    });
+    if (!allowed) {
+      return { ok: false, reason: 'save_path_not_allowed',
+        message: `${field} is outside the configured upload roots (the same allowlist browser_upload uses; source: ${policy.source}). Add a root with: node src/cli.js allow-upload-root <dir>` };
+    }
+    try {
+      const info = lstatSync(path);
+      if (info.isSymbolicLink()) return { ok: false, reason: 'save_path_symlink', message: `${field} must not be a symbolic link: ${path}` };
+      if (!info.isFile()) return { ok: false, reason: 'save_path_not_file', message: `${field} exists and is not a regular file: ${path}` };
+      if (!overwrite) return { ok: false, reason: 'save_path_exists', message: `${field} already exists: ${path}. Nothing was overwritten; pass overwrite:true to replace it.` };
+    } catch (error) {
+      if (error?.code !== 'ENOENT') return { ok: false, reason: 'save_path_unusable', message: `${field} could not be checked: ${String(error?.message ?? error).slice(0, 200)}` };
+    }
+    return { ok: true, path };
+  }
+  function writeArtifact(path, bytes, overwrite = false) {
+    writeFileSync(path, bytes, { flag: overwrite === true ? 'w' : 'wx' });
+    return { path, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+  }
+  function saveCaptureResult(result, path, overwrite) {
+    if (!result || typeof result !== 'object' || typeof result.data !== 'string' || result.status) return result;
+    try {
+      const bytes = Buffer.from(result.data, 'base64');
+      const saved = { ...writeArtifact(path, bytes, overwrite), mimeType: result.mimeType ?? 'image/png' };
+      return { ...result, saved };
+    } catch (error) {
+      // The capture already exists in memory: report the failed save next to it
+      // instead of discarding the picture the caller waited for.
+      return { ...result, saved: null, saveError: { reason: 'save_write_failed', message: String(error?.message ?? error).slice(0, 300) } };
+    }
+  }
+  function saveEvalResult(result, path, overwrite) {
+    if (!result || typeof result !== 'object' || result.status !== 'success') return result;
+    let text;
+    if (typeof result.value === 'string') text = result.value;
+    else if (result.value === undefined) text = '';
+    else {
+      try { text = JSON.stringify(result.value, null, 2) ?? String(result.value); }
+      catch { text = String(result.value); }
+    }
+    try {
+      const saved = { ...writeArtifact(path, Buffer.from(text, 'utf8'), overwrite),
+        chars: text.length, type: result.type ?? null, truncated: result.valueTruncated === true };
+      // The saved block is the result now; echoing up to 2M inline characters
+      // back over MCP would only burn the caller's context twice over.
+      const { value: _value, ...rest } = result;
+      return { ...rest, saved, valueOmitted: true };
+    } catch (error) {
+      return { ...result, saved: null, saveError: { reason: 'save_write_failed', message: String(error?.message ?? error).slice(0, 300) } };
+    }
+  }
+  function saveDenied(field, target) {
+    return { status: 'denied', retryable: false, reason: target.reason, dispatched: false, message: target.message,
+      recommendedNextAction: `Nothing was captured, evaluated or written. Fix ${field} (absolute path inside a configured upload root; overwrite:true only to replace an existing file) or omit it to get the result inline.` };
   }
   function recordDesktopAudit(name, args, result, startedAt) {
     const status = result?.status ?? 'failed';
@@ -2336,8 +2432,22 @@ export function createBridge(config, { audit = () => {}, timeoutMs = 20000, mode
       }
       prepared = { ...args, recipe: loaded.recipe, variables: args.variables ?? {} };
     }
+    let captureSave = null;
+    if ((name === 'browser_screenshot' || name === 'browser_capture_element') && args.savePath !== undefined) {
+      const target = saveTarget(args.savePath, { field: 'savePath', overwrite: args.overwrite === true });
+      if (!target.ok) return saveDenied('savePath', target);
+      captureSave = target.path;
+    }
+    let evalSave = null;
+    if (name === 'browser_eval' && args.resultPath !== undefined) {
+      const target = saveTarget(args.resultPath, { field: 'resultPath', overwrite: args.overwrite === true });
+      if (!target.ok) return saveDenied('resultPath', target);
+      evalSave = target.path;
+    }
     const promise = enqueueJob(name, tool, prepared, args);
     let result = promise;
+    if (captureSave) result = result.then(value => saveCaptureResult(value, captureSave, args.overwrite === true));
+    if (evalSave) result = result.then(value => saveEvalResult(value, evalSave, args.overwrite === true));
     if (name === 'browser_tabs') result = result.then(rows => filterTabs(rows, args));
     // The same static analysis browser_prepare_request exposes, attached to the
     // real send. A caller that planned first must never see the verdict change
@@ -2645,6 +2755,7 @@ export function createBridge(config, { audit = () => {}, timeoutMs = 20000, mode
     if (closePromise) return closePromise;
     closePromise = (async () => {
       stopped = true;
+      try { loopDelay.disable(); } catch { /* monitoring is optional */ }
       try { localStore?.close(); } catch { /* an unreadable ledger cannot block shutdown */ }
       leases.flush();
       if (lease) tasks.cancel();

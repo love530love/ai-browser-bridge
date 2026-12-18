@@ -146,3 +146,19 @@ grep -c "starting-service" watchdog.jsonl                       # 959
 - 归档记录：`J:\WorkAndData\双柏彝笙商城\30_商标案件\20_2026-11_维权三案与彝笙缘\缴费_20261218\缴费归档_20261218.md`
 - 支付截图（3 张，经 Bridge HTTP /call 落盘）：同目录 `同批次订单详情_已支付_20261218.png`、`支付状态查询_已支付_20261218.png`、`待支付业务管理_已清空_20261218.png`
 - 二维码：`缴费二维码_675元_20261218.jpg`（120×120 原图）、`缴费二维码_675元_20261218_480.png`
+
+---
+
+## 八、处置回执（0.58.0，2026-12-18）
+
+本报告提出的六项在 **0.58.0** 全部落地（详见 `CHANGELOG.md` 的 0.58.0 条目）：
+
+| 报告条目 | 处置 |
+|---|---|
+| §二.1 客户端短退避重试 | `src/client.js`：`/call` 连接被拒（ECONNREFUSED 等未送达类）按 `[800,1200,1600,2000,2400]ms` 重试覆盖看门狗拉起窗；失败带 `code:'SERVICE_DOWN'`、`retryable:true`、`retryAfterMs:2000`，文案不再让 agent 手工 `start.ps1`。超时/断连不重试（`SERVICE_TIMEOUT`、`retryable:false`）。 |
+| §二.2 2 小时节律来源 | **未找到**（计划任务 / Qoder cron / 启动项 / 事件日志已排除）。`process.report` 归因本轮未加，仍待做；结论如实保留为未决。 |
+| §二.3 `/status` 探针与 eventLoopDelay | `/status` 新增 `eventLoopDelay`（resolution 20ms，meanMs/maxMs/samples）；`scripts/watch-service.ps1` 探针超时 3s→8s。 |
+| §三 截图落盘 | `browser_screenshot` / `browser_capture_element` 新增 `savePath`（+`overwrite`），限定在 upload roots（与 `browser_upload` 同一 allowlist），回 `saved{path,bytes,sha256,mimeType}`；MCP 回复改为 image block + 元数据 text block（bytes/sha256/sideEffects/warmup/saved，不重复 base64）。 |
+| §四 eval 8000 硬顶 | `browser_eval` 新增 `resultPath`（+`overwrite`）：完整结果写文件（至多 2,000,000 字符），回执省略内联 `value` 并带 `saved{path,bytes,sha256,chars,type,truncated}`；集合/数组取样随预算从 40 条放大到 1000 条。 |
+| §五 导航打断缺「现在在哪」 | 新增 `extension/navigation-settle.js`（`chrome.tabs.onUpdated` 事件驱动 + 约 400ms 有界 settle）；`movedResult` / `asNavigated` / `navigate_verified` 改用 `navigationAfterSettle`；uncertain 回执带 `tabUrlNow`。 |
+| §六 小项 | `browser_eval` 描述第一句点明必填参数 `tabId` 与 `expression`；`AIB_MCP_TOOL_PROFILE=core` 可按 core profile（24 个工具）加载，其余经 `browser_tool_search` / `browser_tool_schema` 仍可达。 |

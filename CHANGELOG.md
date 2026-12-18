@@ -1,3 +1,39 @@
+## 0.58.0 — 2026-12-18（**CNIPA 缴费现场报告修复：断连短退避重试、截图/eval 大结果落盘、导航打断带回 tabUrlNow、/status eventLoopDelay（153 工具，无新增）**）
+
+触发：[`docs/FIELD-REPORT-20261218-cnipa-fee-payment.md`](docs/FIELD-REPORT-20261218-cnipa-fee-payment.md)（`d7ec2c7`）——0.57.2 实跑 CNIPA 缴费时，服务 5 连静默重启把 `service-down` 丢进调用链中间；三张证据截图只能读 agentToken 直连 `/call` 落盘；`browser_eval` 的 8000 字符硬顶截断 31k/61k 字符的二维码 dataURL；`browser_eval_verified` 被导航打断时回执没有「现在在哪」。本版把报告六项全部落地；2 小时节律的退出源仍未找到（见下）。
+
+### 修复
+
+- **客户端短退避重试（`src/client.js`）**：连接被拒（`ECONNREFUSED`/`ENOTFOUND`/`EHOSTUNREACH`/`ENETUNREACH`/`UND_ERR_CONNECT_TIMEOUT`，含 `AggregateError`）说明请求从未到达服务，`/call` 按 `[800,1200,1600,2000,2400]ms` 重试约 8 秒，覆盖看门狗 ~10–15 秒的拉起窗（`/status` 探针不重试，死服务仍秒回）。失败改为结构化：`code:'SERVICE_DOWN'`、`reason:'service_down'`、`state:'service-down'`、`retryable:true`、`retryAfterMs:2000`、`nextStep:{tool:'browser_health'}`；文案不再叫 agent 手工跑 `start.ps1`（会与看门狗抢跑）。超时/连接重置不重试：`SERVICE_TIMEOUT` / `reason:'service_connection_failed'`、`retryable:false`（请求可能已到服务，先重读页面）。HTTP 400 错误体的 `code/reason/suggestedTools/toolSurface/retryable/retryAfterMs/state` 现经 `request()` 与 `errorSurfaceFields` 原样透传到 MCP 错误文本（原先 `retryable` 被默认写成 `false`）。
+- **`/status` 探针**：`scripts/watch-service.ps1` 的 `/status` 探测超时从 3s 放宽到 8s（长同步任务阻塞 event loop 不再被误报 `port-occupied-or-service-unresponsive`）；`/status` 新增 `eventLoopDelay`（`monitorEventLoopDelay({resolution:20})`：`resolutionMs/meanMs/p99Ms/maxMs/samples`），用于区分「忙」与「死」。
+- **截图落盘（`browser_screenshot` / `browser_capture_element` 新增 `savePath` + `overwrite`）**：服务端在入队前校验目标（绝对路径、父目录存在、在 `uploadRoots` allowlist 内——与 `browser_upload` 同一份 `liveUploadPolicy()`，`config.json` 热读取；符号链接、非普通文件、已存在且未传 `overwrite:true` 一律拒绝，拒绝时不向扩展派发任何命令）。成功回执带 `saved {path, bytes, sha256, mimeType}`，内联 `data` 保留；写盘失败回 `saved:null, saveError:{reason:'save_write_failed'}`，不吞结果。
+- **`browser_eval` 结果落盘（新增 `resultPath` + `overwrite`）**：`worker.js` 看到 `resultPath` 就把预览上限从 ≤8000 提到 `EVAL_MAX_RESULT_CHARS = 2,000,000`（`eval-main.js`），字符串原样、其余 `JSON.stringify(…, 2)` 写 UTF-8；回执省略内联 `value`（`valueOmitted:true`）并带 `saved {path, bytes, sha256, chars, type, truncated}`。`evalInPage` 的集合/数组取样上限由固定 40 条改为随预算缩放（>8000 时 1000 条），大结果不再先被预览截掉。
+- **MCP 图像回复带元数据（`src/mcp-call.js`）**：`browser_screenshot`/`browser_capture_element`/`browser_captcha_capture`/`browser_captcha_read_character` 现在返回 **image block + 元数据 text block**（`mimeType/bytes/sha256/sideEffects/warmup/saved`，不再丢字段、不重复 base64），保存的文件可与回执 `sha256` 逐字节核对。
+- **导航打断不再只回单次比对（`extension/navigation-settle.js` 新增）**：`urlAfterSettle` 用 `chrome.tabs.onUpdated` 事件 + 有界 settle（默认 400ms）读取 tab 最终 URL；`worker.js` 的 `movedResult()`/`asNavigated()` 与 `browser_navigate_verified`（等待 2000ms 到 `expectUrlContains`）都改走 `navigationAfterSettle`。`verification_interrupted_after_dispatch` / `expected_outcome_not_observed` / `navigation_url_not_observed` 等 uncertain 回执新增 `tabUrlNow`（≥6 处），agent 不必每回再补一轮 `browser_tabs`。
+- **小项**：`browser_eval` 描述第一句点明必填参数 `tabId` 与 `expression`（never code or script）；`src/tool-surface.js` 新增 `listToolsForProfile(profile)`，`src/mcp.js` 读 `AIB_MCP_TOOL_PROFILE=core` 时只列 24 个 core 工具（`browser_tool_search`/`browser_tool_schema` 在 core 内，全量仍可达），默认 `all` 不变。`skills/ai-browser-bridge/SKILL.md` 增补 SERVICE_DOWN 语义、savePath/resultPath 与 `tabUrlNow` 契约。
+
+### 未决（如实记录）
+
+- **2 小时节律的退出源仍未找到**：报告 §二.2 建议的 `process.report` 归因本轮未加；`unrecorded_exit` 仍靠 lifecycle ledger 记录，外部调度排查无果的结论保持原样。本版只缓解了后果（客户端重试 + 探针放宽），没有关闭根因。报告 §八已写入处置回执。
+
+### 验收
+
+- 新增 `test/field-report-1218.test.js` 18 项：客户端重试窗口/耗尽/不重试超时/AggregateError、`errorSurfaceFields` `retryable` 透传；`/status.eventLoopDelay` 实测与 watchdog `-TimeoutSec 8` 源码钉；`savePath` 端到端（写盘、sha256、`save_path_exists`、`overwrite:true`、六种拒绝且零派发）、`resultPath` 端到端（60k 字符、`valueOmitted`、二次拒绝零派发）；`evalInPage` 取样缩放（40→60 条）；`urlAfterSettle` 4 项与 worker/navigate_verified 源码钉；MCP 图像+元数据块（screenshot/capture/captcha/read_character）；`listToolsForProfile('core')` 与 `mcp.js` 钉；schema/描述断言。
+- 全量 `npm test`：**1218 pass / 0 fail / 0 cancelled**（基线 1200 + 新增 18；duration 140.2s）。
+- 定向回归：`test/captcha.test.js`（MCP 图像块断言更新为 image+text 两块）、`test/field-report-030.test.js`（`browser_eval` 参数表加入 `overwrite/resultPath`）随全量通过。
+
+### 部署
+
+- 版本：package.json / extension/manifest.json / package-lock.json ×2 / `src/version.js`（读 package.json）→ **0.58.0**；`sync-qoder-plugin.mjs` → `PLUGIN_SYNCED version=0.58.0`，`--check` OK（skillFiles=1），`--zip` → `qoder-plugin/dist/ai-browser-bridge-0.58.0.zip`（**23952 字节**，SHA256 `48f30a4e890da9b2575764b0c8b6a7f1b22612bbb788bd0dd1958a3288b162ab`）。
+- 服务：`restart-service-when-idle` 先 `dry_run`（`wouldRestart:true`，listener pid 8656 / watchdog pid 33496 均 `identityVerified:true`，buildId `25a47343…` → `4f8a1e41…`），`--apply` → `status:"verified"`、intent `018a9481-f509-4fe0-9e11-fc87be1f51af`、pid 8656 → **31800**、`serviceVersion:"0.58.0"`。复核：`buildIdCheck:"current"`（`4f8a1e416ee6fbbd6e9a25ee121f016c5f642c6d1135e93fcdf24cb29ff6eb5e`）、`deploymentStale:false`、`hostsConnected:2`、`hostsDegraded:0`、`activeCount:0`、`queued:0`、`tabLeases:[]`；`/status.eventLoopDelay` 实时值 `{resolutionMs:20, meanMs:34.7, p99Ms:33.7, maxMs:615, samples:903}`。
+- 扩展两宿主自载入重载（`browser_reload_extension`，`method:"chrome.runtime.reload"`，`focusRequired:false`，`foregroundTaken:false`，errorJournal `none_recorded`）：`h-0b47a521c4384e90beb4` session `345a04b4…` → `94b5093b-648a-4294-9d3d-13918653bb51`；`h-b76b872f85d347a49e00` session `e0c3aca2…` → `76374950-3694-45cc-b644-4192c4b96227`。复核两宿主均报 `extensionVersion:"0.58.0"`，`extensionVersionSkew:false`、`actionRequired:[]`、`upgradeRequired:false`。
+- 插件：`qoder plugin install <仓库>/qoder-plugin/ai-browser-bridge --scope user --json` → `ai-browser-bridge@local v0.58.0`（`plugins/cache/local/ai-browser-bridge/0.58.0`），安装缓存内 `SKILL.md` SHA256 `f87439cf…` 与仓库源、插件副本三处一致。
+- `doctor`：**13/13**。
+
+### 远端发布（GitHub Release `v0.58.0`）
+
+- 资产 `ai-browser-bridge-0.58.0.zip`（**23952 字节**，SHA256 `48f30a4e890da9b2575764b0c8b6a7f1b22612bbb788bd0dd1958a3288b162ab`）；安装命令 `qoder plugin install https://github.com/love530love/ai-browser-bridge/releases/download/v0.58.0/ai-browser-bridge-0.58.0.zip --scope user`。
+
 ## 0.57.2 文档增补 1 — 2026-12-06（**Agent 署名从「建议」升级为「每次调用都带」；纯文档，无版本升级，但需重启服务**）
 
 触发：同日 14:4x 的实测数据——`.local/audit.jsonl` 全量 38,885 行里 **38,829 行（99.85%）没有 `agent` 署名**，`agents.json` 自 2026-10-08 建文件起为空，`tabLeases:[]`。治理层（归属审计 / tab 租约 / agent scope）机制齐全却没人喂身份，于是两个 Agent 可以同时打同一个 tab 而互不知道。根因不在配置：`skills/ai-browser-bridge/SKILL.md` 只用一句「Use a stable agent identity and claim/renew/release the tab for multi-step shared workflows」带过，既没说**每次调用**都要带 `agent`，也没说读的就是这一个字段。

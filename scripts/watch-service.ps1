@@ -111,7 +111,10 @@ try {
         $health = $null
         # Loopback only. -NoProxy keeps an injected HTTP_PROXY from swallowing
         # the health probe and making a running service look dead.
-        try { $health = Invoke-RestMethod -Uri "http://127.0.0.1:$($config.port)/status" -Headers @{Authorization="Bearer $($config.agentToken)"} -TimeoutSec 3 -NoProxy } catch { }
+        # 8s, not 3s: a long synchronous task (a large screenshot or eval reply)
+        # stalls the event loop, and a 3s probe then reported a live service as
+        # unresponsive. /status now also carries eventLoopDelay to tell the two apart.
+        try { $health = Invoke-RestMethod -Uri "http://127.0.0.1:$($config.port)/status" -Headers @{Authorization="Bearer $($config.agentToken)"} -TimeoutSec 8 -NoProxy } catch { }
         if ($health.service -eq 'ai-browser-bridge') {
           $failures = 0
           # Read-only stale check. NEVER restart / kill / pause here; the ordered,

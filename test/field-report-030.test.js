@@ -29,7 +29,7 @@ test('browser_eval exists as a first-class tool, not a mode of another one', () 
   // by the service and never forwarded to the page, so they must not become
   // required and must not change the tool's own contract.
   assert.deepEqual(Object.keys(entry.inputSchema.properties).sort(),
-    ['agent', 'commandId', 'expression', 'hostId', 'maxChars', 'mode', 'tabId']);
+    ['agent', 'commandId', 'expression', 'hostId', 'maxChars', 'mode', 'overwrite', 'resultPath', 'tabId']);
   assert.deepEqual(entry.inputSchema.required, ['tabId', 'expression']);
   assert.ok(!entry.inputSchema.required.includes('hostId'));
   assert.ok(!entry.inputSchema.required.includes('commandId'));

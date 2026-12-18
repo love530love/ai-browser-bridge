@@ -313,7 +313,15 @@ test('MCP clients receive the picture as an image block and metadata without bas
         : { status: 'success', ok: true };
 
   const shot = await mcpToolCall('browser_screenshot', {}, rawCall);
-  assert.deepEqual(shot.content.map(block => block.type), ['image']);
+  // CNIPA 2026-12-18 report: the screenshot reply used to be image-only, so
+  // bytes/sha256/sideEffects/warmup/saved never crossed MCP.
+  assert.deepEqual(shot.content.map(block => block.type), ['image', 'text']);
+  assert.equal(shot.content[0].data, capture.data);
+  assert.ok(!shot.content[1].text.includes(capture.data), 'screenshot metadata must not repeat the base64 payload');
+  const shotMeta = JSON.parse(shot.content[1].text);
+  assert.equal(shotMeta.mimeType, 'image/png');
+  assert.equal(shotMeta.bytes, Buffer.from(capture.data, 'base64').length);
+  assert.match(shotMeta.sha256, /^[a-f0-9]{64}$/);
 
   for (const name of ['browser_capture_element', 'browser_captcha_capture']) {
     const reply = await mcpToolCall(name, {}, rawCall);

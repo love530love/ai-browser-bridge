@@ -185,6 +185,23 @@ passwords, SSH credentials, tokens, cookies and private keys out of commands,
 temporary scripts, logs and reports. If one was already exposed, do not repeat
 it: tell the user to revoke/rotate it and do not claim cleanup unless verified.
 
+A tool call that fails with code SERVICE_DOWN and retryable:true never reached
+the service (connection refused); the client has already retried for about 8
+seconds against the watchdog's relaunch window, so wait briefly and repeat the
+same call - nothing was dispatched. A timeout (SERVICE_TIMEOUT) or
+service_connection_failed is not retryable: the call may have reached the
+service, so re-observe the page before any new write.
+
+File-bound results are first-class: browser_screenshot and
+browser_capture_element accept savePath, and browser_eval accepts resultPath
+(absolute paths under a configured upload root; an existing file is refused
+unless overwrite:true). The reply carries saved {path, bytes, sha256}; with
+resultPath the full value (up to 2,000,000 characters) goes to the file and the
+inline value is omitted. Over MCP the image tools return an image block plus a
+metadata text block (mimeType, bytes, sha256, sideEffects, warmup, saved). A
+verified action interrupted by a navigation settles briefly and reports
+tabUrlNow, so a read-once race does not look like a dead end.
+
 Verified write contract: every state-changing action MUST use its `_verified` variant — `browser_click_verified`, `browser_fill_verified`, `browser_upload_verified`, `browser_navigate_verified`, `browser_select_verified`, `browser_choose_verified`, `browser_action_verified`, `browser_eval_verified`. The non-verified variant is diagnostic only — it never proves what happened. After dispatch, an unobserved outcome is uncertain and non-retryable; re-observe and verify before the next action. Never replay an uncertain write.
 
 Describe a submit by its possible outcomes, not by one phrase: expect accepts anyOf (up to six alternatives such as urlContains, textAppears, elementLabelAppears), anyChange (any URL/text/DOM/network change from the pre-dispatch baseline, where DOM covers node count, inline style and class signatures, never true before dispatch) and stableForMs (the matched alternative must hold continuously, so a leftover toast cannot satisfy it; a branch may carry its own window). Two matchers observe changes a text check cannot see: elementGeometryChange {selector, tolerancePx 0..100, default 1} is satisfied only when the element's rect moved or resized by more than tolerancePx, and anyAttributeChange {selector, attribute?} compares one attribute (or every common one) against its pre-dispatch value. Both are baseline-bound: the pre-dispatch probe returns targetBaseline, the worker carries it into the post-dispatch check, and the pre-dispatch evaluation never receives it, so neither can produce a false not_dispatched. On success the reply carries outcome navigated|dom_changed|condition_met; on failure it carries validationErrors only when inline errors are visibly painted, otherwise outcome validation_error or no_change. A not_dispatched answer carries matchedIn (selector, visible, isTransient): when the match is a toast, change the condition instead of retrying. A commandId identifies one exact command; reusing it with different arguments returns command_id_params_mismatch plus suggestedCommandId and dispatches nothing - the recorded outcome is not replayed. When no ref can address the control (a hidden native input such as Element Plus .el-radio__original, or a javascript:void(0) SPA link), use browser_eval_verified with an expect and keep the result in the ledger; plain browser_eval stays a read probe. For a small captcha image use browser_captcha_capture (or browser_capture_element(ref, scale)) instead of injecting an overlay.

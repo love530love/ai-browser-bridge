@@ -89,6 +89,20 @@ export function listToolsOrdered() {
   return [...core, ...TOOLS.filter(tool => !CORE_TOOL_SET.has(tool.name))];
 }
 
+// A session that would rather not carry every schema can ask for the core
+// profile only: AIB_MCP_TOOL_PROFILE=core. The rest stays reachable through
+// browser_tool_search and browser_tool_schema, which are part of the core.
+export function listToolsForProfile(profile = 'all') {
+  const wanted = String(profile ?? '').trim().toLowerCase();
+  if (wanted === 'core') {
+    return CORE_TOOL_PROFILE.flatMap(name => {
+      const tool = TOOLS_BY_NAME.get(name);
+      return tool ? [tool] : [];
+    });
+  }
+  return listToolsOrdered();
+}
+
 export function toolSurfaceMeta() {
   const mcpVersion = VERSION;
   const repoVersionOnDisk = readDiskVersion();
@@ -377,6 +391,12 @@ export function errorSurfaceFields(error) {
   if (Array.isArray(error?.suggestedTools) && error.suggestedTools.length) fields.suggestedTools = error.suggestedTools;
   if (error?.toolSurface) fields.toolSurface = error.toolSurface;
   if (error?.nextStep) fields.nextStep = error.nextStep;
+  // A refused connection is the one client-side failure that is safe to retry:
+  // nothing reached the service. The MCP error text defaults to retryable:false,
+  // so a retryable failure has to carry the flag through the shared surface.
+  if (error?.retryable === true) fields.retryable = true;
+  if (Number.isFinite(error?.retryAfterMs)) fields.retryAfterMs = error.retryAfterMs;
+  if (typeof error?.state === 'string') fields.state = error.state;
   if (error?.code === 'UNKNOWN_TOOL') {
     fields.warnings = [{
       code: 'unknown_tool', severity: 'info',
