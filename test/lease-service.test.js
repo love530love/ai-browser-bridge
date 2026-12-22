@@ -96,7 +96,9 @@ test('browser_close releases the lease it held', async t => {
     if (msg.type === 'command') ws.send(JSON.stringify({ type: 'result', id: msg.id, result: { closed: true } }));
   });
   await b.call('browser_claim_tab', { tabId: 25, agent: 'agentA', ttlMs: 60_000 });
-  assert.deepEqual(await b.call('browser_close', { tabId: 25, agent: 'agentA' }), { closed: true });
+  const closed = await b.call('browser_close', { tabId: 25, agent: 'agentA' });
+  assert.equal(closed.closed, true);
+  assert.equal(closed.commandIdGenerated, true);
   assert.equal((await b.call('browser_tab_lease', { tabId: 25 })).lease, null);
 });
 

@@ -169,6 +169,7 @@ export const TOOLS = [
   tool('browser_launch', 'Start the user\'s own Chrome when nothing is running. This is normally automatic: any call that needs the extension starts the browser and then runs itself, so "the browser is not open" is not a dead end. Call it explicitly only to warm the browser up before a batch of work. Refuses with status=not_dispatched/reason=chrome_already_running when any chrome process exists, because a second instance means a second profile and that loses cookies and logins. Refuses with reason=no_used_profile_available when no installed Chrome channel has a profile with history in it, because opening an empty profile looks like a wiped session. The binary is chosen by which user-data directory actually holds a used profile, so a Canary/SxS/Beta install is not used just because the registry resolves to it first. Passes no --user-data-dir, no --profile-directory and no --incognito, so Chrome opens with the same profile a human double-clicking the icon gets. The window is created with SW_SHOWNOACTIVATE, so a background task does not pull the screen away from the user; activated:false is measured before/after, not promised. Returns extensionConnected:true only after the bridge extension actually dials back in; if the browser started but the extension did not connect, the result is uncertain rather than success. Never use this to "reset" a browser that is already running.', { url: text(8000), agent }, []),
   tool('browser_execution_profile', 'Read the deterministic browser execution profile and offline fallback order. This is answered locally by the bridge and does not depend on GPT, Chrome built-in AI, or an extension round trip.', { tabId, agent }, [], true),
   tool('browser_queue_status', 'Read service queue, active command, connected extension, and scheduling guidance. Use when coordinating multiple agents or after a waiting result.', { agent }, [], true),
+  tool('browser_command_status', 'Look up one commandId in the service command ledger without touching the browser: local, read-only, never queued. A write sent over MCP gets a generated commandId in its reply (commandIdGenerated:true) when the caller supplied none, so a lost, timed-out or uncertain reply can be checked here instead of re-sending the write. Returns found:true with the recorded hostId, tool, outcome, dispatched, recordedAt and ageMs, or status:"not_found" when that id was never recorded for a write (an id reused across restarts or aged out is gone). A record proves what the service dispatched and recorded, not that the page reached the goal.', { commandId: { type: 'string', minLength: 1, maxLength: 120 }, agent }, ['commandId'], true),
   tool('browser_agent_advice', 'Local, read-only guidance for a weak caller under concurrency: may I call this tool now, if not how long should I wait, and which tool should I try instead. Answer is one structured decision (proceed, wait, diagnose, plan, retry_with_changes, switch_host, start_browser, escalate, stop) plus a ready-to-call nextStep when its arguments are already known. It reads queue, lane, tab-lease, maintenance and host metadata from the service, never page text, and it never dispatches, approves a write or proves an outcome. Pass the tool you intend to call and the previous bridge reply as lastResult so an uncertain write becomes a re-read rather than a retry. modelProvider:"off" keeps it purely deterministic; "auto" (default) returns chromeTriage arguments for browser_local_judge mode:"triage" and calls a configured loopback OpenAI-compatible endpoint only when includeModel:true or AIB_LOCAL_MODEL_AUTO=1; "local" forces that endpoint; "chrome" only prepares the built-in-model triage call. Model output is advisory and can add caution, never turn a wait into a proceed.', {
     goal: text(2000),
     toolName: { type: 'string', minLength: 1, maxLength: 120 },
@@ -227,7 +228,7 @@ export const TOOLS = [
   // description was wrong about what the tool did; both were wrong about what
   // the caller needed to know. A capability that exists and cannot be found
   // costs exactly as much as one that does not exist.
-  tool('browser_eval', 'Evaluate one JavaScript expression in the page and return its value; the required arguments are tabId and expression (the JavaScript source string is always named expression, never code or script). This is the general escape hatch: when a card, tile, canvas, shadow root or modal control cannot be scanned, ref-ed or hit by coordinate, one expression reaches it - `[...document.querySelectorAll(".card")][1].click()`. Runs in the page\'s own world with full page privileges, exactly like typing in the DevTools console, so it is not sandboxed and its results are untrusted page data. Two channels, chosen automatically: the fast one injects without attaching a debugger (no banner, no foreground, works on a background tab); if the page\'s Content Security Policy forbids eval, it retries through the debugger channel, which is not subject to page CSP, and `channel` in the reply says which one ran. mode:"read" (the default) shadows fetch, XMLHttpRequest, WebSocket, EventSource, navigator.sendBeacon, window.open, alert, confirm, prompt and print inside the evaluation scope, and lists them in readOnlyEnforced. That is a guardrail against accidental side effects, NOT a sandbox: an expression can still reach them through another object such as an iframe. Pass mode:"write" when the intent is to act. The reply always carries type, value, valueTruncated, elapsedMs and channel; an expression that throws returns status:"failed" with the exception rather than a bridge error, and is never retried. A DOM node comes back as a compact descriptor (tag, id, class, rect, text, and valueLength instead of a value for a password box), because a live object cannot cross the process boundary. Large results: pass resultPath (an absolute path under a configured upload root) and the value is written there in full (up to 2,000,000 characters - a QR dataURL or a page HTML dump fits) as UTF-8; the reply then omits the inline value and carries saved {path, bytes, sha256, chars, truncated}. Prefer a specific tool when one fits: this is for the cases where none does.', {
+  tool('browser_eval', 'Evaluate one JavaScript expression in the page and return its value; the required arguments are tabId and expression (the JavaScript source string is always named expression, never code or script). This is the general escape hatch: when a card, tile, canvas, shadow root or modal control cannot be scanned, ref-ed or hit by coordinate, one expression reaches it - `[...document.querySelectorAll(".card")][1].click()`. Runs in the page\'s own world with full page privileges, exactly like typing in the DevTools console, so it is not sandboxed and its results are untrusted page data. Two channels, chosen automatically: the fast one injects without attaching a debugger (no banner, no foreground, works on a background tab); if the page\'s Content Security Policy forbids eval, it retries through the debugger channel, which is not subject to page CSP, and `channel` in the reply says which one ran. mode:"read" (the default) shadows fetch, XMLHttpRequest, WebSocket, EventSource, navigator.sendBeacon, window.open, alert, confirm, prompt and print inside the evaluation scope, and lists them in readOnlyEnforced. That is a guardrail against accidental side effects, NOT a sandbox: an expression can still reach them through another object such as an iframe. Pass mode:"write" when the intent is to act. The reply always carries type, value, valueTruncated, elapsedMs and channel; an expression that throws returns status:"failed" with the exception rather than a bridge error, and is never retried. A DOM node comes back as a compact descriptor (tag, id, class, rect, text, and valueLength instead of a value for a password box), because a live object cannot cross the process boundary. Large results: pass resultPath (an absolute path under a configured output root — outputRoots, or uploadRoots when outputRoots is unset) and the value is written there in full (up to 2,000,000 characters - a QR dataURL or a page HTML dump fits) as UTF-8; the reply then omits the inline value and carries saved {path, bytes, sha256, chars, truncated}. Prefer a specific tool when one fits: this is for the cases where none does.', {
     tabId,
     expression: { type: 'string', minLength: 1, maxLength: 200000 },
     mode: { type: 'string', enum: ['read', 'write'] },
@@ -618,8 +619,35 @@ export const TOOLS = [
     name: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$', minLength: 1, maxLength: 64 },
     agent
   }, ['name']),
-  tool('browser_screenshot', 'Capture an allowed tab. Borrows an already-open browser_debugger session when there is one, otherwise uses a temporary attachment; a tab owned by another debugger fails. While the tab is paused by a debugger session this returns status=waiting instead of hanging. A hidden tab produces no animation frames, so capture briefly starts a screencast to force one and stops it again; sideEffects and warmup report that. Pass savePath (an absolute path under a configured upload root) to write the PNG to disk: the reply then carries saved {path, bytes, sha256}, and an existing file is refused unless overwrite:true. Over MCP the picture arrives as an image block plus a JSON text block with mimeType, bytes, sha256, sideEffects, warmup and saved. Pixels may contain sensitive page content and embedded frames.', { tabId, savePath: text(32767), overwrite: { type: 'boolean' }, agent }, ['tabId'], true),
-  tool('browser_capture_element', 'Capture one element ref as an enlarged image without injecting an overlay: scale 1-8 (default 4) and padding 0-24 (default 8) are applied to the element\'s own box, so a small captcha, seal or verification code stays readable instead of being lost in a full-tab screenshot. Works on a hidden/background tab through the same screencast warmup as browser_screenshot, and refuses an element with no layout box. Read-only: it never clicks, focuses a window or activates the tab. Pass savePath (an absolute path under a configured upload root) to write the image to disk and get saved {path, bytes, sha256}; an existing file is refused unless overwrite:true. Pixels may contain sensitive page content.', {
+  tool('browser_screenshot', 'Capture an allowed tab. Borrows an already-open browser_debugger session when there is one, otherwise uses a temporary attachment; a tab owned by another debugger fails. While the tab is paused by a debugger session this returns status=waiting instead of hanging. A hidden tab produces no animation frames, so capture briefly starts a screencast to force one and stops it again; sideEffects and warmup report that. Scope: fullPage:true captures the whole scrollable document through Page.getLayoutMetrics (reply carries pageSize); clip:{x, y, width, height, scale} captures one document CSS-pixel rectangle (scale 0.1-4, default 1); fullPage and clip are mutually exclusive. Loading frames: after a reload, a goPage/route change or a scroll the first capture often shows a placeholder or spinner even when every img reports complete - pass settle:true (or settle:{waitForImages, quietMs, frames, timeoutMs}) to wait for images and fonts to finish, then until `frames` consecutive captures are identical; the reply then carries settle {settled, timedOut, waitedMs, framesCaptured, imagesPending, fontsPending, readyState, ...}, and pageState is reported even without settle. Omitted settle captures immediately, like before. Pass savePath (an absolute path under a configured output root — outputRoots, or uploadRoots when outputRoots is unset) to write the PNG to disk: the reply then carries saved {path, bytes, sha256}, and an existing file is refused unless overwrite:true. Over MCP the picture arrives as an image block plus a JSON text block with mimeType, bytes, sha256, sideEffects, warmup, pageState, saved and any settle/fullPage/clip metadata. Pixels may contain sensitive page content and embedded frames.', {
+    tabId,
+    savePath: text(32767),
+    overwrite: { type: 'boolean' },
+    fullPage: { type: 'boolean', description: 'Capture the whole scrollable document instead of the viewport. Mutually exclusive with clip.' },
+    clip: {
+      type: 'object', additionalProperties: false,
+      description: 'Capture one document CSS-pixel rectangle {x, y, width, height, scale 0.1..4 (default 1)}. Mutually exclusive with fullPage.',
+      properties: {
+        x: { type: 'number', minimum: 0 },
+        y: { type: 'number', minimum: 0 },
+        width: { type: 'number', minimum: 1 },
+        height: { type: 'number', minimum: 1 },
+        scale: { type: 'number', minimum: 0.1, maximum: 4 }
+      }
+    },
+    settle: {
+      type: ['boolean', 'object'], additionalProperties: false,
+      description: 'Optional, default off. true waits for this page to settle before capturing; or pass {waitForImages (default true), quietMs 50..10000 (default 300), frames 2..10 (default 2), timeoutMs 100..30000 (default 8000)}.',
+      properties: {
+        waitForImages: { type: 'boolean' },
+        quietMs: { type: 'integer', minimum: 50, maximum: 10000 },
+        frames: { type: 'integer', minimum: 2, maximum: 10 },
+        timeoutMs: { type: 'integer', minimum: 100, maximum: 30000 }
+      }
+    },
+    agent
+  }, ['tabId'], true),
+  tool('browser_capture_element', 'Capture one element ref as an enlarged image without injecting an overlay: scale 1-8 (default 4) and padding 0-24 (default 8) are applied to the element\'s own box, so a small captcha, seal or verification code stays readable instead of being lost in a full-tab screenshot. Works on a hidden/background tab through the same screencast warmup as browser_screenshot, and refuses an element with no layout box. Read-only: it never clicks, focuses a window or activates the tab. Pass savePath (an absolute path under a configured output root — outputRoots, or uploadRoots when outputRoots is unset) to write the image to disk and get saved {path, bytes, sha256}; an existing file is refused unless overwrite:true. Pixels may contain sensitive page content.', {
     tabId, ref,
     scale: { type: 'integer', minimum: 1, maximum: 8 },
     format: { type: 'string', enum: ['png', 'jpeg'] },
@@ -652,6 +680,13 @@ export const TOOLS = [
     state: { type: 'string', enum: ['visible', 'attached', 'detached'] },
     timeoutMs: timeoutMs(30000), agent
   }, ['tabId'], true),
+  tool('browser_wait_for', 'Wait until a JavaScript expression becomes truthy, polling from the extension service worker with a read-only evaluation (same page scope as browser_eval mode:"read"). Returns status:"matched" with the truthy value, elapsedMs and polls, or status:"timeout" with the last observed value or error. Use it for readiness conditions a selector cannot express (a Vue/React store flag, window.__appReady, images loaded, a modal closed); the loop lives in the worker, so it survives the navigation the condition is about. Like browser_wait it holds this tab\'s command slot while waiting: never use it to wait for the result of a write you are about to dispatch. Truthiness is the match: false, 0, "", null and undefined keep waiting; a throw is recorded as lastError and polling continues.', {
+    tabId,
+    expression: { type: 'string', minLength: 1, maxLength: 200000 },
+    timeoutMs: { type: 'integer', minimum: 100, maximum: 30000 },
+    pollMs: { type: 'integer', minimum: 50, maximum: 2000 },
+    agent
+  }, ['tabId', 'expression'], true),
   tool('browser_prepare_coordinate', 'Read-only coordinate preflight after inspecting a fresh screenshot. Works on a backgrounded tab: the token is bound to the DOM element under the coordinate and re-hit-tested at dispatch, so foreground is not required. Set requireForeground to keep the old foreground-only behaviour. Returns `target.hitRef` for the exact DOM hit, and `clickRef` when it can promote that hit to a topmost semantic control or cursor:pointer card; `clickRefEvidence` explains the target and confidence. Prefer browser_click with clickRef when it matches intent: it removes coordinate translation and returns the normal action receipt. Use the one-shot coordinate token only when pointer-coordinate semantics are required. If no verified clickRef is possible, do not infer clickability from hitRef. Geometry includes `target.rect`, `target.path`, `target.textLength`, `target.childCount`, `offsetFromCenter` and `targetLooksLikeContainer`. The coordinate token lives 120 seconds by default; pass ttlMs to change it. Refuse reasons distinguish expired, consumed and never issued. Coordinates use 0..1000 viewport units. Repeat preparation after layout changes.', {
     tabId, x: { type: 'number', minimum: 0, maximum: 1000 }, y: { type: 'number', minimum: 0, maximum: 1000 }, requireForeground: { type: 'boolean' }, ttlMs: { type: 'integer', minimum: 5000, maximum: 300000 }, agent
   }, ['tabId', 'x', 'y'], true),
@@ -1437,6 +1472,56 @@ export function validateCall(name, args) {
     }
     if (conditions === 0) {
       throw new Error('expect needs at least one observable condition (textAppears, urlContains, elementLabelAppears, anyOf, anyChange, elementGeometryChange or anyAttributeChange); stableForMs alone cannot be observed');
+    }
+  }
+  if (name === 'browser_screenshot') {
+    // fullPage/clip/settle are objects whose nested fields the generic loop
+    // does not inspect; validate them here so a typo fails before queueing.
+    if (args.fullPage === true && args.clip !== undefined) {
+      throw new Error(`Pass either fullPage:true or clip, not both. ${argSummary(name, s)}`);
+    }
+    if (args.clip !== undefined) {
+      const clip = args.clip;
+      if (!clip || typeof clip !== 'object' || Array.isArray(clip)) {
+        throw new Error(`Invalid clip: ${JSON.stringify(clip)} (clip must be an object {x, y, width, height, scale?}). ${argSummary(name, s)}`);
+      }
+      for (const key of Object.keys(clip)) {
+        if (!['x', 'y', 'width', 'height', 'scale'].includes(key)) throw new Error(`Unknown argument: clip.${key}. ${argSummary(name, s)}`);
+      }
+      for (const key of ['x', 'y']) {
+        if (clip[key] !== undefined && (typeof clip[key] !== 'number' || !Number.isFinite(clip[key]) || clip[key] < 0)) {
+          throw new Error(`Invalid clip.${key}: ${JSON.stringify(clip[key])} (must be a finite number >= 0). ${argSummary(name, s)}`);
+        }
+      }
+      for (const key of ['width', 'height']) {
+        if (typeof clip[key] !== 'number' || !Number.isFinite(clip[key]) || clip[key] <= 0) {
+          throw new Error(`Invalid clip.${key}: ${JSON.stringify(clip[key])} (must be a finite number > 0). ${argSummary(name, s)}`);
+        }
+      }
+      if (clip.scale !== undefined && (typeof clip.scale !== 'number' || !Number.isFinite(clip.scale) || clip.scale < 0.1 || clip.scale > 4)) {
+        throw new Error(`Invalid clip.scale: ${JSON.stringify(clip.scale)} (must be a number from 0.1 to 4). ${argSummary(name, s)}`);
+      }
+    }
+    if (args.settle !== undefined && typeof args.settle !== 'boolean') {
+      const settle = args.settle;
+      if (!settle || typeof settle !== 'object' || Array.isArray(settle)) {
+        throw new Error(`Invalid settle: ${JSON.stringify(settle)} (pass true, false or an object {waitForImages, quietMs, frames, timeoutMs}). ${argSummary(name, s)}`);
+      }
+      for (const key of Object.keys(settle)) {
+        if (!['waitForImages', 'quietMs', 'frames', 'timeoutMs'].includes(key)) throw new Error(`Unknown argument: settle.${key}. ${argSummary(name, s)}`);
+      }
+      if (settle.waitForImages !== undefined && typeof settle.waitForImages !== 'boolean') {
+        throw new Error(`Invalid settle.waitForImages: ${JSON.stringify(settle.waitForImages)} (must be a boolean). ${argSummary(name, s)}`);
+      }
+      if (settle.quietMs !== undefined && (!Number.isInteger(settle.quietMs) || settle.quietMs < 50 || settle.quietMs > 10000)) {
+        throw new Error(`Invalid settle.quietMs: ${JSON.stringify(settle.quietMs)} (must be an integer from 50 to 10000). ${argSummary(name, s)}`);
+      }
+      if (settle.frames !== undefined && (!Number.isInteger(settle.frames) || settle.frames < 2 || settle.frames > 10)) {
+        throw new Error(`Invalid settle.frames: ${JSON.stringify(settle.frames)} (must be an integer from 2 to 10). ${argSummary(name, s)}`);
+      }
+      if (settle.timeoutMs !== undefined && (!Number.isInteger(settle.timeoutMs) || settle.timeoutMs < 100 || settle.timeoutMs > 30000)) {
+        throw new Error(`Invalid settle.timeoutMs: ${JSON.stringify(settle.timeoutMs)} (must be an integer from 100 to 30000). ${argSummary(name, s)}`);
+      }
     }
   }
   if (name === 'browser_native_action') {

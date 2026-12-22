@@ -30,7 +30,7 @@ async function doctor() {
   let config;
   try {
     config = loadConfig();
-    add('config', true, { port: config.port, uploadRoots: config.uploadRoots?.length ?? 0 });
+    add('config', true, { port: config.port, uploadRoots: config.uploadRoots?.length ?? 0, outputRoots: config.outputRoots?.length ?? 0 });
   } catch (error) {
     add('config', false, { error: error.message });
     report.recommendations.push('Run start.ps1 or node src/cli.js setup to create local configuration.');
@@ -129,6 +129,7 @@ async function doctor() {
     add('version-match', !!status.version && !!status.extensionVersion && status.version === status.extensionVersion, { serviceVersion: status.version, extensionVersion: status.extensionVersion ?? null });
     add('queue-idle', !status.active && status.queued === 0, { active: status.active, queued: status.queued });
     add('upload-roots', (status.uploadRoots ?? 0) === (config.uploadRoots?.length ?? 0), { count: status.uploadRoots ?? 0 });
+    add('output-roots', (status.outputRoots ?? 0) === (config.outputRoots?.length ?? 0), { count: status.outputRoots ?? 0 });
     const agentPolicy = createAgentPolicy({ file: join(stateDir, 'agents.json') });
     add('agent-policy', true, { registeredAgents: agentPolicy.size(), note: agentPolicy.size() ? 'scopes enforced per registered agent' : 'no registered agents; named agents run unpoliced' });
     if (!status.connected) report.recommendations.push('Extension is not connected. Do not open many panel tabs automatically; reload the unpacked extension once or open its panel manually if needed.');
@@ -334,6 +335,13 @@ try {
     config.uploadRoots = [...new Set([...(config.uploadRoots ?? []), root])];
     writeFileSync(configPath, JSON.stringify(config, null, 2), { mode: 0o600 });
     console.log(JSON.stringify({ allowedUploadRoot: root, count: config.uploadRoots.length }));
+  } else if (cmd === 'allow-output-root') {
+    if (!name || !isAbsolute(name)) throw new Error('An absolute output root is required');
+    const root = realpathSync(resolve(name));
+    const config = loadConfig();
+    config.outputRoots = [...new Set([...(config.outputRoots ?? []), root])];
+    writeFileSync(configPath, JSON.stringify(config, null, 2), { mode: 0o600 });
+    console.log(JSON.stringify({ allowedOutputRoot: root, count: config.outputRoots.length }));
   } else if (isAgentCommand) {
     // Operator surface for the governance layer. Writes land in
     // stateDir/agents.json and take effect on the next call; no restart needed
@@ -678,6 +686,6 @@ try {
       ? await raw()
       : await callWithWaitingRecovery({ name, args: parsed, rawCall: rawToolCall, maxWaitMs: Number(process.env.AIB_AUTO_WAIT_MS || 120000) });
     console.log(JSON.stringify(result, null, 2));
-  } else throw new Error('Usage: node src/cli.js setup | doctor | diagnose-upgrade | allow-upload-root ABSOLUTE_PATH | agent list | agent show NAME | agent set NAME [JSON|--stdin] | agent remove NAME | instance list | instance add [NAME] | instance remove NAME | instance start NAME | instance stop NAME | instance start-all | instance stop-all | status | adapters [--stale-ms N] [--prune [--older-than-hours N] [--dry-run]] | processes | service-history [--limit N] | runtime | cdp-probe [--tab-id N] [--host-id ID] [--out FILE] | tools | call TOOL [JSON|--stdin] | call-raw TOOL [JSON|--stdin] | heartbeat [--watch] [--interval-ms N] [--timeout-ms N] [--max-cycles N] [--remediate] [--no-remediate] [--dry-run] | usage [--hours N] | upgrade-check | restart-service-when-idle [--apply] [--timeout-ms N] [--poll-ms N] | set-browser-target --from-running-chrome [--write]');
+  } else throw new Error('Usage: node src/cli.js setup | doctor | diagnose-upgrade | allow-upload-root ABSOLUTE_PATH | allow-output-root ABSOLUTE_PATH | agent list | agent show NAME | agent set NAME [JSON|--stdin] | agent remove NAME | instance list | instance add [NAME] | instance remove NAME | instance start NAME | instance stop NAME | instance start-all | instance stop-all | status | adapters [--stale-ms N] [--prune [--older-than-hours N] [--dry-run]] | processes | service-history [--limit N] | runtime | cdp-probe [--tab-id N] [--host-id ID] [--out FILE] | tools | call TOOL [JSON|--stdin] | call-raw TOOL [JSON|--stdin] | heartbeat [--watch] [--interval-ms N] [--timeout-ms N] [--max-cycles N] [--remediate] [--no-remediate] [--dry-run] | usage [--hours N] | upgrade-check | restart-service-when-idle [--apply] [--timeout-ms N] [--poll-ms N] | set-browser-target --from-running-chrome [--write]');
 } catch (e) { console.error(e.message); process.exitCode = 1; }
 

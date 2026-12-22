@@ -145,7 +145,7 @@ function withContentBoundaries(result) {
   return next;
 }
 export function createBridge(config, { audit = () => {}, timeoutMs = 20000, modelLoader, desktopAdapter: suppliedDesktopAdapter, leaseStateFile = join(stateDir, 'tab-leases.json'), agentPolicyFile = join(stateDir, 'agents.json'), localStoreFile = join(stateDir, 'bridge.db'), anchorStoreFile = join(stateDir, 'anchors.json'), maintenanceStateFile = null, requireAgentIdentity = false, reloadVerifyTimeoutMs = RELOAD_VERIFY_TIMEOUT_MS, launchConnectTimeoutMs = LAUNCH_CONNECT_TIMEOUT_MS, desktopTargetTtlMs = 30000, autoLaunchBrowser = config.autoLaunchBrowser === true, browserTarget = config.browserTarget ?? null, uploadConfigPath = configPath, lifecycleStartup = null, deploymentRoot = ROOT, deploymentConfigPath = configPath, onRestartRequested = null, exitAfterRestart = null } = {}) {
-  config = { ...config, uploadRoots: config.uploadRoots ?? [], uploadMaxBytes: config.uploadMaxBytes ?? DEFAULT_UPLOAD_MAX_BYTES };
+  config = { ...config, uploadRoots: config.uploadRoots ?? [], outputRoots: config.outputRoots ?? [], uploadMaxBytes: config.uploadMaxBytes ?? DEFAULT_UPLOAD_MAX_BYTES };
   // Upload policy is read from disk on demand, cached by mtime. The old code
   // snapshotted config once at boot: `allow-upload-root` DID write the file,
   // but a running service never noticed the new root (CNIPA field report P0-3).
@@ -166,7 +166,7 @@ export function createBridge(config, { audit = () => {}, timeoutMs = 20000, mode
         // live reload in exactly the fixture that has to prove it works.
         const sameConfig = fresh.agentToken === config.agentToken;
         uploadPolicy = sameConfig
-          ? { mtimeMs, value: { ...config, uploadRoots: fresh.uploadRoots, uploadMaxBytes: fresh.uploadMaxBytes }, source: 'config.json (live)' }
+          ? { mtimeMs, value: { ...config, uploadRoots: fresh.uploadRoots, outputRoots: fresh.outputRoots ?? [], uploadMaxBytes: fresh.uploadMaxBytes }, source: 'config.json (live)' }
           : { mtimeMs, value: config, source: `startup snapshot (config.json is a different config, port ${fresh.port})` };
       }
       return uploadPolicy;
@@ -650,6 +650,7 @@ export function createBridge(config, { audit = () => {}, timeoutMs = 20000, mode
     taskLease: lease,
     desktopOperation: desktopOperation ? { tool: desktopOperation.tool, ageMs: Date.now() - desktopOperation.startedAt } : null,
     uploadRoots: liveUploadPolicy().value.uploadRoots.length,
+    outputRoots: liveUploadPolicy().value.outputRoots.length,
     uploadMaxBytes: liveUploadPolicy().value.uploadMaxBytes,
     policy: {
       conflictResult: 'Lease conflicts return status=waiting instead of failing the tool call.',
@@ -783,6 +784,12 @@ export function createBridge(config, { audit = () => {}, timeoutMs = 20000, mode
     // already classified the outcome keeps its own code; this only fills the
     // gap for legacy results and transport errors.
     result = applyErrorCode(result, { error });
+    if (job.commandIdGenerated && result && typeof result === 'object' && !Array.isArray(result) && !Object.hasOwn(result, 'commandId')) {
+      // A write sent without commandId: hand back the generated id recorded in
+      // the ledger below so an uncertain or lost reply can be checked with
+      // browser_command_status instead of being re-sent blindly.
+      result = { ...result, commandId: job.commandId, commandIdGenerated: true };
+    }
     if (inFlight.get(job.hostId) === job) inFlight.delete(job.hostId);
     const hostReads = readsInFlight.get(job.hostId);
     if (hostReads?.get(job.id) === job) {
@@ -1029,11 +1036,14 @@ export function createBridge(config, { audit = () => {}, timeoutMs = 20000, mode
     };
   }
   // browser_screenshot / browser_capture_element savePath and browser_eval
-  // resultPath write a produced artifact to disk. The target is checked with the
-  // same upload allowlist as browser_upload: an absolute path whose real parent
-  // directory sits under a configured upload root, never a symlink, never a
-  // directory, and never an existing file unless overwrite:true. Checking happens
-  // before the job is queued so a doomed path costs no capture and no queue slot.
+  // resultPath write a produced artifact to disk. The target is checked against
+  // the configured output roots (outputRoots, falling back to uploadRoots when
+  // outputRoots is unset/empty for backward compatibility): an absolute path
+  // whose real parent directory sits under one of them, never a symlink, never
+  // a directory, and never an existing file unless overwrite:true. Checking
+  // happens before the job is queued so a doomed path costs no capture and no
+  // queue slot. (CNIPA wcjs field report P2-1: screenshots are read artifacts,
+  // not uploads, and should not have to land in a business upload directory.)
   function saveTarget(rawPath, { field = 'savePath', overwrite = false } = {}) {
     if (typeof rawPath !== 'string' || !rawPath.trim()) {
       return { ok: false, reason: 'save_path_invalid', message: `${field} must be a non-empty string path.` };
@@ -1048,7 +1058,10 @@ export function createBridge(config, { audit = () => {}, timeoutMs = 20000, mode
     catch { return { ok: false, reason: 'save_dir_missing', message: `The directory for ${field} does not exist: ${parentRaw}` }; }
     const path = join(parent, basename(absolute));
     const policy = liveUploadPolicy();
-    const allowed = (policy.value.uploadRoots ?? []).some(root => {
+    const outputRoots = policy.value.outputRoots ?? [];
+    const roots = outputRoots.length ? outputRoots : (policy.value.uploadRoots ?? []);
+    const rootKind = outputRoots.length ? 'outputRoots' : 'uploadRoots fallback';
+    const allowed = roots.some(root => {
       let base;
       try { base = realpathSync(resolve(root)); }
       catch { return false; }
@@ -1057,7 +1070,7 @@ export function createBridge(config, { audit = () => {}, timeoutMs = 20000, mode
     });
     if (!allowed) {
       return { ok: false, reason: 'save_path_not_allowed',
-        message: `${field} is outside the configured upload roots (the same allowlist browser_upload uses; source: ${policy.source}). Add a root with: node src/cli.js allow-upload-root <dir>` };
+        message: `${field} is outside the configured output roots (${rootKind}; source: ${policy.source}). Add an output root with: node src/cli.js allow-output-root <dir> (or configure outputRoots in config.json)` };
     }
     try {
       const info = lstatSync(path);
@@ -1107,7 +1120,7 @@ export function createBridge(config, { audit = () => {}, timeoutMs = 20000, mode
   }
   function saveDenied(field, target) {
     return { status: 'denied', retryable: false, reason: target.reason, dispatched: false, message: target.message,
-      recommendedNextAction: `Nothing was captured, evaluated or written. Fix ${field} (absolute path inside a configured upload root; overwrite:true only to replace an existing file) or omit it to get the result inline.` };
+      recommendedNextAction: `Nothing was captured, evaluated or written. Fix ${field} (absolute path inside a configured output root — outputRoots, or uploadRoots when outputRoots is unset; overwrite:true only to replace an existing file) or omit it to get the result inline.` };
   }
   function recordDesktopAudit(name, args, result, startedAt) {
     const status = result?.status ?? 'failed';
@@ -1507,10 +1520,18 @@ export function createBridge(config, { audit = () => {}, timeoutMs = 20000, mode
     // An agent that lost a response may resend the same commandId. Replaying
     // the recorded outcome is the only honest answer: dispatching again could
     // perform an unprovable second write.
-    const commandId = typeof routeArgs?.commandId === 'string' ? routeArgs.commandId : null;
+    const suppliedCommandId = typeof routeArgs?.commandId === 'string' ? routeArgs.commandId : null;
+    // A write sent without a commandId gets a fresh generated one, recorded in
+    // the ledger and echoed as commandIdGenerated (CNIPA wcjs field report
+    // P3-2). A lost or uncertain reply can then be checked with
+    // browser_command_status instead of being re-sent blindly. Reads stay out
+    // of the ledger so polling a page never evicts recorded writes.
+    const readOnlyTool = !!tool.annotations?.readOnlyHint;
+    const commandIdGenerated = !suppliedCommandId && !readOnlyTool;
+    const commandId = suppliedCommandId ?? (commandIdGenerated ? randomUUID() : null);
     const digests = commandId ? paramDigests(routeArgs) : null;
     const paramsHash = digests ? paramsHashFor(routeArgs, digests) : null;
-    const previous = commandLedger.check(commandId);
+    const previous = suppliedCommandId ? commandLedger.check(suppliedCommandId) : null;
     if (previous) {
       if (previous.paramsHash && previous.paramsHash !== paramsHash) {
         const suggestedCommandId = randomUUID();
@@ -1523,7 +1544,7 @@ export function createBridge(config, { audit = () => {}, timeoutMs = 20000, mode
           previous: { tool: previous.tool, outcome: previous.outcome },
           changedArgs,
           message: `commandId "${commandId}" was already used by a ${previous.tool} call whose arguments differ${changedArgs.length ? ` (${changedArgs.join(', ')})` : ''}. It was not replayed, because the recorded outcome answers the old arguments, not these. Nothing was dispatched.`,
-          recommendedNextAction: `If this is a genuinely new command, repeat the same call with commandId:"${suggestedCommandId}" (or omit commandId to dispatch without idempotency). Re-observing the page first is still the safer step.`
+          recommendedNextAction: `If this is a genuinely new command, repeat the same call with commandId:"${suggestedCommandId}" (or omit commandId: a new generated id is issued and the call dispatches as a fresh write). Re-observing the page first is still the safer step.`
         });
       }
       return Promise.resolve({
@@ -1541,7 +1562,7 @@ export function createBridge(config, { audit = () => {}, timeoutMs = 20000, mode
       const job = {
         id: randomUUID(), name, tool, args: prepared, readOnly,
         hostId: explicitHost ? routeArgs.hostId : (defaultTargetHostId() ?? hosts.primaryHostId ?? 'primary'),
-        explicitHost, commandId, paramsHash, paramDigests: digests,
+        explicitHost, commandId, commandIdGenerated, paramsHash, paramDigests: digests,
         // The offset is an agent-level bias. It may push a job below zero so an
         // operator can give one agent a genuine fast lane; aging still lifts
         // everything else, so no class of work is starved indefinitely.
@@ -2187,6 +2208,18 @@ export function createBridge(config, { audit = () => {}, timeoutMs = 20000, mode
     // disconnected: the guidance must not depend on the thing that is broken.
     if (name === 'browser_capability_guide') return capabilityGuide(args);
     if (name === 'browser_queue_status') return queueSnapshot();
+    if (name === 'browser_command_status') {
+      const record = commandLedger.check(args.commandId);
+      if (!record) return { status: 'not_found', found: false, retryable: false, commandId: args.commandId,
+        message: `No recorded command has id "${args.commandId}" in this service run. Reads are not ledgered, and an id that was never recorded (or aged out) cannot be answered.`,
+        recommendedNextAction: 'Nothing is known about this id, so it proves neither success nor failure. Re-observe the page before deciding anything; a generated id comes from a write reply that carried commandIdGenerated:true.' };
+      return { status: 'success', found: true, commandId: args.commandId,
+        record: { hostId: record.hostId ?? null, tool: record.tool ?? null, outcome: record.outcome ?? null,
+          dispatched: typeof record.dispatched === 'boolean' ? record.dispatched : null,
+          recordedAt: record.recordedAt ? new Date(record.recordedAt).toISOString() : null,
+          ageMs: typeof record.recordedAt === 'number' ? Date.now() - record.recordedAt : null,
+          paramsHash: record.paramsHash ?? null } };
+    }
     if (name === 'browser_scheduler_status') return {
       status: 'success', ...schedulerBridge.describe(), registeredInstances,
       note: 'detectConflicts and routeTask are now reachable from the /call path. Conflict detection is advisory evidence on queued jobs; cross-instance dispatch happens only when you explicitly call browser_route_task, never as an implicit forward. Instance mode is an explicit opt-in (config.instanceMode=true or AIB_INSTANCE_MODE=1), never inferred from a leftover instances.json.',

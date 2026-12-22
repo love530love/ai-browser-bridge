@@ -4595,6 +4595,46 @@ export async function pageOperation(name, args, allowedOrigins, allSites = false
       visibilityState: document.visibilityState
     };
   }
+  if (name === 'browser_settle_probe') {
+    // Read-only evidence for browser_screenshot settle: the page reports what
+    // is still loading without waiting, mutating or assuming timers fire. The
+    // worker decides when to capture; this op only reads. (CNIPA wcjs field
+    // report P2-2: first capture after reload/goPage often shot loading spinners
+    // even though every img was already complete.)
+    let imagesTotal = 0;
+    let imagesPending = 0;
+    let imagesCompleteWithoutPixels = 0;
+    try {
+      const images = document.images ? Array.from(document.images) : [];
+      imagesTotal = images.length;
+      for (const image of images) {
+        const complete = image.complete === true;
+        const pixels = Number(image.naturalWidth || 0) > 0;
+        if (!complete) imagesPending += 1;
+        else if (!pixels && (image.currentSrc || image.src)) imagesCompleteWithoutPixels += 1;
+      }
+    } catch { /* a minimal environment may not expose document.images */ }
+    let fontsStatus = null;
+    let fontsPending = 0;
+    try {
+      const fonts = document.fonts;
+      if (fonts) {
+        if (typeof fonts.status === 'string') fontsStatus = fonts.status;
+        if (typeof fonts.forEach === 'function') {
+          fonts.forEach(face => { if (face && face.status === 'loading') fontsPending += 1; });
+        } else if (typeof fonts.size === 'number' && fontsStatus === 'loading') {
+          fontsPending = fonts.size;
+        }
+      }
+    } catch { /* document.fonts may be absent */ }
+    return {
+      url: location.href,
+      readyState: document.readyState ?? null,
+      visibilityState: document.visibilityState ?? null,
+      imagesTotal, imagesPending, imagesCompleteWithoutPixels,
+      fontsPending, fontsStatus
+    };
+  }
   if (name === 'browser_expect') {
     const state = expectationState(args.expect || {}, { changeBaseline: args.changeBaseline || null, targetBaseline: args.targetBaseline || null });
     return { ...state, ...(args.wantBaseline ? { changeBaseline: changeSnapshot(), targetBaseline: targetBaselineFor(args.expect || {}) } : {}) };

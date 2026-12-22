@@ -37,7 +37,7 @@ const QUEUE_EXEMPT = new Set([
   'browser_agent_guide', 'browser_capabilities', 'browser_tool_index',
   'browser_tool_search', 'browser_tool_schema',
   'browser_prepare_request', 'browser_protected_ui_plan', 'browser_execution_profile',
-  'browser_capability_guide', 'browser_queue_status', 'browser_scheduler_status',
+  'browser_capability_guide', 'browser_queue_status', 'browser_command_status', 'browser_scheduler_status',
   'browser_hosts', 'browser_wait_until_ready', 'browser_failure_help',
   'browser_agent_advice', 'browser_health', 'browser_launch',
   'browser_route_task', 'browser_claim_tab', 'browser_renew_tab',
@@ -56,7 +56,7 @@ const PRE_MAINTENANCE = new Set([
   'browser_agent_guide', 'browser_capabilities', 'browser_tool_index',
   'browser_tool_search', 'browser_tool_schema',
   'browser_prepare_request', 'browser_protected_ui_plan', 'browser_execution_profile',
-  'browser_capability_guide', 'browser_queue_status', 'browser_scheduler_status',
+  'browser_capability_guide', 'browser_queue_status', 'browser_command_status', 'browser_scheduler_status',
   'browser_hosts', 'browser_wait_until_ready', 'browser_route_task',
   'browser_failure_help', 'browser_locate', 'browser_ocr',
   'browser_extension_errors', 'browser_agent_advice'

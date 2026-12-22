@@ -69,3 +69,54 @@ export function urlAfterSettle({
     return result(final, true, startedAt);
   })();
 }
+
+// A same-URL reload replaces the document without changing the URL, so URL
+// comparison alone cannot see it. This tracker collects the document lifecycle
+// events chrome.webNavigation and chrome.tabs deliver for one tab while a
+// command is in flight and answers whether a document commit/completion was
+// observed and when. Listener wiring stays with the caller: this module is pure
+// state so it can be asserted without Chrome. (CNIPA wcjs field report P3-1: a
+// verified eval that calls location.reload() always came back uncertain.)
+export function createDocumentNavigationTracker({ tabId = null, subscribe = null, now = Date.now } = {}) {
+  const events = [];
+  let committedEvent = null;
+  let completedEvent = null;
+  let stopped = false;
+  const record = entry => {
+    if (stopped || !entry || typeof entry !== 'object') return;
+    if (tabId !== null && entry.tabId !== undefined && entry.tabId !== tabId) return;
+    const kind = entry.kind === 'committed' || entry.kind === 'completed' || entry.kind === 'loading' ? entry.kind : 'loading';
+    const normalized = {
+      kind,
+      tabId: tabId ?? entry.tabId ?? null,
+      frameId: Number.isInteger(entry.frameId) ? entry.frameId : null,
+      url: typeof entry.url === 'string' && entry.url ? entry.url : null,
+      transitionType: typeof entry.transitionType === 'string' ? entry.transitionType : null,
+      at: now()
+    };
+    events.push(normalized);
+    if (events.length > 200) events.shift();
+    if (kind === 'committed') committedEvent = normalized;
+    if (kind === 'completed') completedEvent = normalized;
+  };
+  let unsubscribe = null;
+  if (typeof subscribe === 'function') {
+    try { unsubscribe = subscribe(record); } catch { unsubscribe = null; }
+  }
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    try { if (typeof unsubscribe === 'function') unsubscribe(); } catch { /* listener already gone */ }
+  };
+  const observed = () => Boolean(committedEvent || completedEvent || events.some(item => item.kind === 'loading' && item.url));
+  return {
+    record,
+    stop,
+    events: () => events.slice(),
+    committed: () => committedEvent,
+    completed: () => completedEvent,
+    completeAt: () => (completedEvent ? completedEvent.at : null),
+    observed,
+    get stopped() { return stopped; }
+  };
+}

@@ -22,6 +22,7 @@ import { applyObserveBudget } from './observe-budget.js';
 import { digestState } from './state-digest.js';
 import { evalInPage, EVAL_MAX_EXPRESSION_CHARS, EVAL_MAX_RESULT_CHARS } from './eval-main.js';
 import { urlAfterSettle } from './navigation-settle.js';
+import { createDocumentNavigationTracker } from './navigation-settle.js';
 
 // Recent dispatched actions, keyed by tool + tab + page state + arguments. Lives
 // for the worker lifetime on purpose: an extension reload clears it, and a
@@ -163,20 +164,38 @@ async function withTabDebugger(tab, fn) {
 // Page.startScreencast makes Chrome produce frames for a hidden target, so a
 // bounded wait for the first screencast frame warms the surface; capture is then
 // a steady 143-181ms. Callers stop the screencast immediately afterwards.
-async function warmFrames(tab, send, budgetMs = 1500) {
+async function warmFrames(tab, send, budgetMs = 1500, options = {}) {
   const started = Date.now();
   let frames = 0;
-  const listener = source => { if (source?.tabId === tab.id) frames++; };
+  const keepAlive = options.keepAlive === true;
+  const listener = (source, method, params) => {
+    if (source?.tabId !== tab.id) return;
+    frames++;
+    // A screenshot settle loop compares consecutive frames, so the screencast
+    // has to keep producing them. Without an ack Chrome sends the first frame
+    // and stops, which would freeze the very animation being waited out.
+    if (keepAlive && method === 'Page.screencastFrame' && params?.sessionId !== undefined) {
+      send('Page.screencastFrameAck', { sessionId: params.sessionId }).catch(() => {});
+    }
+  };
   chrome.debugger.onEvent.addListener(listener);
+  let released = false;
+  const release = async () => {
+    if (released) return;
+    released = true;
+    chrome.debugger.onEvent.removeListener(listener);
+    await send('Page.stopScreencast').catch(() => {});
+  };
   try {
     await send('Page.startScreencast', { format: 'png', everyNthFrame: 1 });
     while (!frames && Date.now() - started < budgetMs) await sleep(25);
   } catch {
     // Capture below reports its own failure; a failed warm-up is not fatal.
   } finally {
-    chrome.debugger.onEvent.removeListener(listener);
+    if (!keepAlive) chrome.debugger.onEvent.removeListener(listener);
   }
-  return { frames, warmed: frames > 0, warmupMs: Date.now() - started, budgetMs };
+  const info = { frames, warmed: frames > 0, warmupMs: Date.now() - started, budgetMs };
+  return keepAlive ? { ...info, release } : info;
 }
 // A command that never answers used to surface as a service-side socket
 // timeout: a bare "timed out" with no evidence and no recovery path. This
@@ -1256,6 +1275,60 @@ async function execute(name, args, commandContext = { socket, epoch: connectionE
     const urlNow = settled.url ?? null;
     return { urlNow, moved: Boolean(urlBefore && urlNow && urlNow !== urlBefore) };
   };
+  // A verified eval that reloads the page destroys the document that would
+  // evaluate its own expectation and keeps the same URL if it is a reload.
+  // While the eval is dispatched, listen to the document lifecycle for this
+  // one tab so the worker can tell "the eval ran and replaced the document"
+  // apart from "the eval threw and nothing is known". No page script is
+  // injected by the listeners; they only record browser-level events.
+  const watchDocumentNavigation = () => {
+    const tracker = createDocumentNavigationTracker({
+      tabId: tab.id,
+      subscribe: record => {
+        const offs = [];
+        const add = (target, event, handler) => {
+          if (!target?.[event]?.addListener) return;
+          try {
+            target[event].addListener(handler);
+            offs.push(() => { try { target[event].removeListener(handler); } catch { /* already gone */ } });
+          } catch { /* API unavailable in this context */ }
+        };
+        add(chrome.webNavigation, 'onCommitted', details => {
+          if (details?.tabId !== tab.id || details?.frameId !== 0) return;
+          record({ kind: 'committed', tabId: details.tabId, frameId: details.frameId,
+            url: typeof details.url === 'string' ? details.url : null,
+            transitionType: typeof details.transitionType === 'string' ? details.transitionType : null });
+        });
+        add(chrome.webNavigation, 'onCompleted', details => {
+          if (details?.tabId !== tab.id || details?.frameId !== 0) return;
+          record({ kind: 'completed', tabId: details.tabId, frameId: details.frameId,
+            url: typeof details.url === 'string' ? details.url : null });
+        });
+        add(chrome.tabs, 'onUpdated', (changedTabId, changeInfo, changedTab) => {
+          if (changedTabId !== tab.id || !changeInfo) return;
+          if (changeInfo.status === 'loading') {
+            record({ kind: 'loading', tabId: changedTabId, url: changeInfo.url ?? changedTab?.url ?? null });
+          } else if (changeInfo.status === 'complete') {
+            record({ kind: 'completed', tabId: changedTabId, url: changedTab?.url ?? changeInfo.url ?? null });
+          }
+        });
+        return () => { for (const off of offs.splice(0)) off(); };
+      }
+    });
+    return { tracker, stop: () => tracker.stop() };
+  };
+  // An expectation that a document navigation alone satisfies: anyChange is
+  // true by construction when the document is replaced, and a urlContains
+  // condition that the new URL already meets needs no in-page re-check.
+  const expectCoveredByDocumentNavigation = (expect, urlNow) => {
+    if (!expect || typeof expect !== 'object') return false;
+    if (expect.anyChange === true) return true;
+    const matches = candidate => typeof candidate === 'string' && candidate.length > 0 &&
+      typeof urlNow === 'string' && urlNow.includes(candidate);
+    if (matches(expect.urlContains)) return true;
+    if (Array.isArray(expect.anyOf) && expect.anyOf.some(branch => branch && matches(branch.urlContains))) return true;
+    return false;
+  };
   async function pointerForeground({ afterMove = false, invalidateCoordinate = false, requireForeground = false } = {}) {
     const commandActive = await commandStillActive();
     const currentTab = await chrome.tabs.get(tab.id);
@@ -2278,6 +2351,53 @@ async function execute(name, args, commandContext = { socket, epoch: connectionE
         message: 'Both channels failed: the page refused eval under its CSP, and the debugger fallback could not run. Nothing is known about whether the expression ran; do not repeat it blindly.' };
     }
   };
+  if (name === 'browser_wait_for') {
+    // Read-only condition wait: the service worker sends one expression and
+    // polls it here, so a page-side promise can never outlive the navigation it
+    // is waiting for and no fixed sleep template is needed (CNIPA wcjs field
+    // report P3-3). Truthiness is the match; false, 0, "", null and undefined
+    // keep waiting.
+    const expression = typeof args.expression === 'string' ? args.expression : '';
+    if (!expression.trim()) throw new Error('browser_wait_for needs a non-empty expression. Nothing was evaluated.');
+    if (expression.length > EVAL_MAX_EXPRESSION_CHARS) {
+      throw new Error(`browser_wait_for expression is ${expression.length} characters, over the ${EVAL_MAX_EXPRESSION_CHARS} limit. It was not truncated: a truncated expression would run as a different program.`);
+    }
+    const timeoutMs = Math.min(30000, Math.max(100, Number.isFinite(args.timeoutMs) ? args.timeoutMs : 10000));
+    const pollMs = Math.min(2000, Math.max(50, Number.isFinite(args.pollMs) ? args.pollMs : 250));
+    const startedAt = Date.now();
+    const deadline = startedAt + timeoutMs;
+    let polls = 0;
+    let lastValue;
+    let hasLastValue = false;
+    let lastError = null;
+    for (;;) {
+      polls += 1;
+      let evaluated = null;
+      try {
+        evaluated = await evalExpression(expression, { readOnly: true, maxPreviewChars: 800 });
+      } catch (error) {
+        lastError = String(error?.message ?? error).slice(0, 300);
+      }
+      if (evaluated?.status === 'success' && evaluated.value) {
+        const latest = await chrome.tabs.get(tab.id).catch(() => null);
+        return { status: 'matched', matched: true, value: evaluated.value, elapsedMs: Date.now() - startedAt,
+          polls, tabId: tab.id, url: latest?.url ?? null };
+      }
+      if (evaluated?.status === 'success') { lastValue = evaluated.value; hasLastValue = true; }
+      else if (evaluated) lastError = evaluated.reason ?? 'evaluation_failed';
+      if (Date.now() >= deadline) break;
+      if (!(await commandStillActive())) {
+        return { status: 'waiting', retryable: true, reason: 'bridge_command_cancelled_or_disconnected',
+          matched: false, dispatched: false, elapsedMs: Date.now() - startedAt, polls, nextPollTool: 'browser_health' };
+      }
+      await sleep(Math.min(pollMs, Math.max(0, deadline - Date.now())));
+    }
+    const latest = await chrome.tabs.get(tab.id).catch(() => null);
+    return { status: 'timeout', matched: false, elapsedMs: Date.now() - startedAt, polls,
+      ...(hasLastValue ? { lastValue } : {}), ...(lastError ? { lastError } : {}),
+      tabId: tab.id, url: latest?.url ?? null,
+      recommendedNextAction: 'The expression stayed falsy for the whole window. Read the page again to see what state it reached instead of waiting longer; a timeout is not proof the page cannot reach the condition.' };
+  }
   if (name === 'browser_eval') {
     const expression = typeof args.expression === 'string' ? args.expression : '';
     if (!expression.trim()) throw new Error('browser_eval needs a non-empty expression. Nothing was evaluated.');
@@ -2321,44 +2441,116 @@ async function execute(name, args, commandContext = { socket, epoch: connectionE
         navigation: { from: urlBefore, to: urlNow }, reason: 'document_replaced_by_navigation',
         recommendedNextAction: 'The eval navigated, which is the evidence it was dispatched; the old document that held the expectation is gone. Confirm the outcome on the new page; do not repeat the eval.' };
     };
-    const evaluation = await evalExpression(expression, { readOnly: false, maxPreviewChars: 4000 });
-    if (evaluation?.status !== 'success') {
-      const moved = await movedResult();
-      if (moved) return moved;
-      // The expression threw or its channel failed. A write expression may have
-      // partially run before the throw, so this is uncertain, never failed.
-      return { ...evaluation, status: 'uncertain', dispatched: true, retryable: false, mechanism: 'js_eval',
-        reason: evaluation?.reason === 'expression_threw' ? 'eval_threw_after_dispatch' : (evaluation?.reason || 'eval_outcome_unknown'),
+    const navWatch = watchDocumentNavigation();
+    const dispatchStartedAt = Date.now();
+    // A reload keeps the URL, so the URL comparison above cannot see it. The
+    // lifecycle tracker can: once a document commit/completion was observed for
+    // this tab after dispatch, the outcome is known and never "uncertain".
+    const navigationOutcome = async () => {
+      const tracker = navWatch.tracker;
+      if (!tracker.observed()) return null;
+      const waitBudget = Math.min(Math.max(Number(args.timeoutMs) || 3000, 500), 10000);
+      const deadline = dispatchStartedAt + waitBudget;
+      while (!tracker.completeAt() && Date.now() < deadline) {
+        await sleep(50);
+        const current = await chrome.tabs.get(tab.id).catch(() => null);
+        if (current?.url && !current.pendingUrl && current.status === 'complete') break;
+      }
+      const latest = await chrome.tabs.get(tab.id).catch(() => null);
+      if (latest?.url) urlNow = latest.url;
+      const committed = tracker.committed();
+      const to = urlNow ?? committed?.url ?? tracker.completed()?.url ?? null;
+      const transitionType = committed?.transitionType ?? null;
+      const reloaded = transitionType === 'reload' || Boolean(urlBefore && to && to === urlBefore);
+      const navigation = { from: urlBefore, to, reloaded, transitionType, mechanism: 'document_navigation' };
+      if (urlBefore && to && to !== urlBefore) {
+        const settled = await navigationAfterSettle(urlBefore);
+        const movedTo = settled.urlNow ?? to;
+        urlNow = movedTo;
+        return { status: 'navigated', dispatched: true, retryable: false, mechanism: 'js_eval', outcome: 'navigated',
+          navigation: { ...navigation, to: movedTo, verified: true }, reason: 'document_replaced_by_navigation',
+          recommendedNextAction: 'The eval navigated, which is the evidence it was dispatched; the old document that held the expectation is gone. Confirm the outcome on the new page; do not repeat the eval.' };
+      }
+      // Same URL, new document: try the expectation once against the
+      // replacement document.
+      let verified = null;
+      try {
+        verified = await page('browser_expect_verify', {
+          expect: args.expect,
+          timeoutMs: args.timeoutMs ?? 3000,
+          changeBaseline: pre?.changeBaseline ?? null,
+          targetBaseline: pre?.targetBaseline ?? null
+        });
+      } catch { verified = null; }
+      const reason = reloaded ? 'document_replaced_by_reload' : 'document_replaced_by_navigation';
+      if (verified?.status === 'success') {
+        return { status: 'success', dispatched: true, retryable: false, mechanism: 'js_eval', outcome: 'navigated',
+          verification: verified, navigation: { ...navigation, verified: true }, reason };
+      }
+      if (expectCoveredByDocumentNavigation(args.expect, to)) {
+        return { status: 'success', dispatched: true, retryable: false, mechanism: 'js_eval', outcome: 'navigated',
+          verification: { status: 'success', mechanism: 'document_navigation', evidence: 'webNavigation_document_reload',
+            ...(verified ? { postReloadVerification: { ...verified, status: 'not_observed' } } : {}) },
+          navigation: { ...navigation, verified: true }, reason };
+      }
+      return { status: 'navigated', dispatched: true, retryable: false, mechanism: 'js_eval', outcome: 'navigated',
+        navigation: { ...navigation, verified: false }, reason,
+        ...(verified ? { verification: { ...verified, status: verified.status === 'success' ? 'success' : 'not_observed' } } : {}),
         tabUrlNow: urlNow ?? null,
-        recommendedNextAction: 'The expression was dispatched and its result is unknown or it threw after starting. Re-observe the page and verify the outcome before any new write; do not replay it.' };
-    }
-    let verification;
+        recommendedNextAction: 'The eval replaced the document (a reload or navigation committed), which is the evidence it ran; the expectation itself was not observed on the new document. Re-observe the page and verify independently; do not repeat the eval.' };
+    };
     try {
-      verification = await page('browser_expect_verify', {
-        expect: args.expect,
-        timeoutMs: args.timeoutMs ?? 3000,
-        changeBaseline: pre?.changeBaseline ?? null,
-        targetBaseline: pre?.targetBaseline ?? null
-      });
-    } catch {
-      const moved = await movedResult();
-      if (moved) return moved;
-      return { status: 'uncertain', dispatched: true, retryable: false, mechanism: 'js_eval',
-        reason: 'verification_interrupted_after_dispatch', tabUrlNow: urlNow ?? null,
-        recommendedNextAction: 'The eval ran but page verification was interrupted. Re-observe and independently verify the outcome; do not repeat the eval.' };
+      const evaluation = await evalExpression(expression, { readOnly: false, maxPreviewChars: 4000 });
+      if (evaluation?.status !== 'success') {
+        const navigated = await navigationOutcome();
+        if (navigated) return navigated;
+        const moved = await movedResult();
+        if (moved) return moved;
+        // The expression threw or its channel failed. A write expression may have
+        // partially run before the throw, so this is uncertain, never failed.
+        return { ...evaluation, status: 'uncertain', dispatched: true, retryable: false, mechanism: 'js_eval',
+          reason: evaluation?.reason === 'expression_threw' ? 'eval_threw_after_dispatch' : (evaluation?.reason || 'eval_outcome_unknown'),
+          tabUrlNow: urlNow ?? null,
+          recommendedNextAction: 'The expression was dispatched and its result is unknown or it threw after starting. Re-observe the page and verify the outcome before any new write; do not replay it.' };
+      }
+      let verification;
+      try {
+        verification = await page('browser_expect_verify', {
+          expect: args.expect,
+          timeoutMs: args.timeoutMs ?? 3000,
+          changeBaseline: pre?.changeBaseline ?? null,
+          targetBaseline: pre?.targetBaseline ?? null
+        });
+      } catch {
+        const navigated = await navigationOutcome();
+        if (navigated) return navigated;
+        const moved = await movedResult();
+        if (moved) return moved;
+        return { status: 'uncertain', dispatched: true, retryable: false, mechanism: 'js_eval',
+          reason: 'verification_interrupted_after_dispatch', tabUrlNow: urlNow ?? null,
+          recommendedNextAction: 'The eval ran but page verification was interrupted. Re-observe and independently verify the outcome; do not repeat the eval.' };
+      }
+      if (verification?.status !== 'success') {
+        const navigated = await navigationOutcome();
+        if (navigated) return navigated;
+        const moved = await movedResult();
+        if (moved) return moved;
+        return { status: 'uncertain', dispatched: true, retryable: false, mechanism: 'js_eval', outcome: 'no_change',
+          verification: { ...verification, status: 'not_observed' },
+          reason: 'expected_outcome_not_observed', tabUrlNow: urlNow ?? null,
+          recommendedNextAction: 'The eval was dispatched but its expected outcome was not observed. Re-observe and verify independently; do not repeat the eval.' };
+      }
+      const navigationObserved = navWatch.tracker.observed();
+      const outcome = navigationObserved
+        ? 'navigated'
+        : (verification.change?.changed
+          ? (verification.change.changes.includes('url') ? 'navigated' : 'dom_changed')
+          : 'condition_met');
+      return { status: 'success', dispatched: true, retryable: false, mechanism: 'js_eval', outcome, verification,
+        ...(navigationObserved ? { navigation: { from: urlBefore, to: urlNow, mechanism: 'document_navigation', verified: true } } : {}) };
+    } finally {
+      navWatch.stop();
     }
-    if (verification?.status !== 'success') {
-      const moved = await movedResult();
-      if (moved) return moved;
-      return { status: 'uncertain', dispatched: true, retryable: false, mechanism: 'js_eval', outcome: 'no_change',
-        verification: { ...verification, status: 'not_observed' },
-        reason: 'expected_outcome_not_observed', tabUrlNow: urlNow ?? null,
-        recommendedNextAction: 'The eval was dispatched but its expected outcome was not observed. Re-observe and verify independently; do not repeat the eval.' };
-    }
-    const outcome = verification.change?.changed
-      ? (verification.change.changes.includes('url') ? 'navigated' : 'dom_changed')
-      : 'condition_met';
-    return { status: 'success', dispatched: true, retryable: false, mechanism: 'js_eval', outcome, verification };
   }
   if (name === 'browser_debugger') {
     const action = args.action;
@@ -2388,20 +2580,132 @@ async function execute(name, args, commandContext = { socket, epoch: connectionE
     // second attach fails with "Another debugger is already attached", which
     // would make screenshots unusable for the whole lifetime of a breakpoint
     // session.
+    const wantsFullPage = args.fullPage === true;
+    const wantsClip = args.clip !== undefined && args.clip !== null;
+    if (wantsFullPage && wantsClip) throw new Error('Pass either fullPage:true or clip, not both.');
+    const requestedClip = wantsClip ? {
+      x: Math.max(0, Number.isFinite(args.clip.x) ? args.clip.x : 0),
+      y: Math.max(0, Number.isFinite(args.clip.y) ? args.clip.y : 0),
+      width: Math.max(1, Number.isFinite(args.clip.width) ? args.clip.width : 1),
+      height: Math.max(1, Number.isFinite(args.clip.height) ? args.clip.height : 1),
+      scale: Number.isFinite(args.clip.scale) ? Math.min(4, Math.max(0.1, args.clip.scale)) : 1
+    } : null;
+    // Optional settle (CNIPA wcjs field report P2-2): after a reload, route
+    // change or scroll the first frame often shows a thumbnail's loading
+    // spinner even though every img reports complete. When requested, the loop
+    // waits for images/fonts to finish, then captures consecutive frames until
+    // `frames` identical ones are seen, bounded by timeoutMs. Never uses rAF:
+    // hidden documents do not paint and rAF would never fire.
+    const rawSettle = args.settle;
+    const settleRequested = rawSettle === true || (rawSettle !== null && typeof rawSettle === 'object' && !Array.isArray(rawSettle));
+    const settleOpts = rawSettle !== null && typeof rawSettle === 'object' && !Array.isArray(rawSettle) ? rawSettle : {};
+    const settleConfig = settleRequested ? {
+      waitForImages: settleOpts.waitForImages !== false,
+      quietMs: Math.min(10000, Math.max(50, Number.isFinite(settleOpts.quietMs) ? Math.round(settleOpts.quietMs) : 300)),
+      frames: Math.min(10, Math.max(2, Number.isFinite(settleOpts.frames) ? Math.round(settleOpts.frames) : 2)),
+      timeoutMs: Math.min(30000, Math.max(100, Number.isFinite(settleOpts.timeoutMs) ? Math.round(settleOpts.timeoutMs) : 8000))
+    } : null;
     return await withTabDebugger(tab, async send => {
       const now = await chrome.tabs.get(tab.id);
       if (now.url !== tab.url || now.pendingUrl) throw new Error('Page changed before screenshot.');
-      const warmup = now.active ? null : await warmFrames(tab, send);
+      // A settle loop compares consecutive frames, so a hidden tab's screencast
+      // stays open (and every frame is acked) until the loop ends.
+      const warmup = now.active ? null : await warmFrames(tab, send, 1500, settleConfig ? { keepAlive: true } : {});
+      const stopWarmup = async () => {
+        if (!warmup) return;
+        if (typeof warmup.release === 'function') await warmup.release();
+        else await send('Page.stopScreencast').catch(() => {});
+      };
+      const warmupInfo = warmup ? { frames: warmup.frames, warmed: warmup.warmed, warmupMs: warmup.warmupMs, budgetMs: warmup.budgetMs } : undefined;
       try {
-        const result = await send('Page.captureScreenshot', { format: 'png' });
+        const probeState = async () => {
+          try { return await page('browser_settle_probe'); } catch { return null; }
+        };
+        let pageSize = null;
+        let baseClip = requestedClip;
+        if (wantsFullPage) {
+          const metrics = await send('Page.getLayoutMetrics');
+          const content = metrics?.cssContentSize ?? metrics?.contentSize ?? null;
+          if (!content || !(content.width > 0) || !(content.height > 0)) {
+            throw new Error('The page reported no layout size for a full-page capture.');
+          }
+          pageSize = { width: Math.ceil(content.width), height: Math.ceil(content.height) };
+          baseClip = { x: 0, y: 0, width: pageSize.width, height: pageSize.height, scale: 1 };
+        }
+        const captureOnce = async () => {
+          const params = { format: 'png' };
+          if (baseClip) { params.clip = baseClip; params.captureBeyondViewport = true; }
+          return await send('Page.captureScreenshot', params);
+        };
+        const beforeState = await probeState();
+        const shapeMeta = () => ({
+          sideEffects: warmupInfo ? ['hidden_tab_frames_forced_for_capture'] : [],
+          warmup: warmupInfo,
+          pageState: beforeState ?? null,
+          ...(pageSize ? { fullPage: true, pageSize } : {}),
+          ...(baseClip ? { clip: baseClip } : {})
+        });
+        if (!settleConfig) {
+          const result = await captureOnce();
+          const after = await chrome.tabs.get(tab.id);
+          if (after.url !== tab.url || after.pendingUrl) throw new Error('Page changed during screenshot. Discarded.');
+          return { data: result.data, mimeType: 'image/png', ...shapeMeta() };
+        }
+        const startedAt = Date.now();
+        const deadline = startedAt + settleConfig.timeoutMs;
+        let lastData = null;
+        let stable = 0;
+        let framesCaptured = 0;
+        let lastState = beforeState;
+        let timedOut = false;
+        let settled = false;
+        for (;;) {
+          if (!(await commandStillActive())) {
+            return { status: 'waiting', retryable: true, reason: 'bridge_command_cancelled_or_disconnected', dispatched: false, nextPollTool: 'browser_health' };
+          }
+          lastState = await probeState();
+          const imagesPending = settleConfig.waitForImages ? Number(lastState?.imagesPending ?? 0) : 0;
+          const fontsPending = Number(lastState?.fontsPending ?? 0);
+          const ready = lastState ? lastState.readyState === 'complete' : true;
+          const waitingForLoad = imagesPending > 0 || fontsPending > 0 || !ready;
+          if (!waitingForLoad) {
+            const result = await captureOnce();
+            framesCaptured += 1;
+            const data = result?.data ?? null;
+            if (data !== null && data === lastData) stable += 1;
+            else { lastData = data; stable = 1; }
+            if (lastData !== null && stable >= settleConfig.frames) { settled = true; break; }
+          }
+          if (Date.now() >= deadline) { timedOut = true; break; }
+          await sleep(Math.min(settleConfig.quietMs, Math.max(0, deadline - Date.now())));
+        }
+        if (lastData === null) {
+          // The load never cleared within the window: still return a picture,
+          // honestly marked unsettled.
+          const result = await captureOnce();
+          framesCaptured += 1;
+          lastData = result?.data ?? null;
+          stable = lastData !== null ? 1 : 0;
+        }
         const after = await chrome.tabs.get(tab.id);
         if (after.url !== tab.url || after.pendingUrl) throw new Error('Page changed during screenshot. Discarded.');
-        return { data: result.data, mimeType: 'image/png',
-          // Stated, not hidden: frames were forced for this capture.
-          sideEffects: warmup ? ['hidden_tab_frames_forced_for_capture'] : [],
-          warmup: warmup ?? undefined };
+        return { data: lastData, mimeType: 'image/png', ...shapeMeta(), pageState: lastState ?? beforeState ?? null,
+          settle: {
+            requested: true, settled, timedOut, waitedMs: Date.now() - startedAt,
+            framesCaptured, consecutiveStable: stable,
+            waitForImages: settleConfig.waitForImages, quietMs: settleConfig.quietMs,
+            requiredFrames: settleConfig.frames, timeoutMs: settleConfig.timeoutMs,
+            imagesTotal: lastState?.imagesTotal ?? null,
+            imagesPending: lastState?.imagesPending ?? null,
+            imagesCompleteWithoutPixels: lastState?.imagesCompleteWithoutPixels ?? null,
+            fontsPending: lastState?.fontsPending ?? null,
+            fontsStatus: lastState?.fontsStatus ?? null,
+            readyState: lastState?.readyState ?? null,
+            visibilityState: lastState?.visibilityState ?? null,
+            ...(timedOut ? { recommendedNextAction: 'The page did not settle within timeoutMs; the returned frame may still show placeholder or loading content. Re-observe, raise timeoutMs or scroll the lazy section into view, then capture again with overwrite:true.' } : {})
+          } };
       } finally {
-        if (warmup) await send('Page.stopScreencast').catch(() => {});
+        await stopWarmup();
       }
     });
   }
@@ -2614,7 +2918,7 @@ async function execute(name, args, commandContext = { socket, epoch: connectionE
     }
     return await cdpAdvanced.run(name, args, { tab, page, guarded });
   }
-  if (!['browser_read', 'browser_at', 'browser_shadow_tree', 'browser_find_text', 'browser_find_element', 'browser_prepare_action', 'browser_anchor', 'browser_debug', 'browser_scan_overlays', 'browser_click', 'browser_fill', 'browser_upload', 'browser_scroll', 'browser_scroll_element', 'browser_dismiss_overlay', 'browser_wait', 'browser_select', 'browser_select_verified', 'browser_choose', 'browser_choose_verified', 'browser_pick', 'browser_login_state', 'browser_otp_fetch', 'browser_transient', 'browser_popup', 'browser_eval', 'browser_wait_for_selector'].includes(name) && !cdpAdvanced.names.has(name)) throw new Error('Unknown command');
+  if (!['browser_read', 'browser_at', 'browser_shadow_tree', 'browser_find_text', 'browser_find_element', 'browser_prepare_action', 'browser_anchor', 'browser_debug', 'browser_scan_overlays', 'browser_click', 'browser_fill', 'browser_upload', 'browser_scroll', 'browser_scroll_element', 'browser_dismiss_overlay', 'browser_wait', 'browser_wait_for', 'browser_select', 'browser_select_verified', 'browser_choose', 'browser_choose_verified', 'browser_pick', 'browser_login_state', 'browser_otp_fetch', 'browser_transient', 'browser_popup', 'browser_eval', 'browser_wait_for_selector'].includes(name) && !cdpAdvanced.names.has(name)) throw new Error('Unknown command');
   const pageWriteTools = new Set(['browser_click', 'browser_fill', 'browser_upload', 'browser_scroll', 'browser_scroll_element', 'browser_dismiss_overlay', 'browser_select', 'browser_select_verified', 'browser_choose', 'browser_choose_verified', 'browser_pick', 'browser_popup']);
   if (pageWriteTools.has(name) && !(await commandStillActive())) return { status: 'waiting', retryable: true, reason: 'bridge_command_cancelled_or_disconnected', dispatched: false, nextPollTool: 'browser_health' };
   // A login submit is the one moment where a single frame is not enough: the

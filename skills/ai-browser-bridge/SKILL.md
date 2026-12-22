@@ -194,17 +194,42 @@ service, so re-observe the page before any new write.
 
 File-bound results are first-class: browser_screenshot and
 browser_capture_element accept savePath, and browser_eval accepts resultPath
-(absolute paths under a configured upload root; an existing file is refused
-unless overwrite:true). The reply carries saved {path, bytes, sha256}; with
-resultPath the full value (up to 2,000,000 characters) goes to the file and the
-inline value is omitted. Over MCP the image tools return an image block plus a
-metadata text block (mimeType, bytes, sha256, sideEffects, warmup, saved). A
-verified action interrupted by a navigation settles briefly and reports
-tabUrlNow, so a read-once race does not look like a dead end.
+(absolute paths under a configured output root: outputRoots when set, otherwise
+uploadRoots as a fallback; add one with node src/cli.js allow-output-root <dir>;
+an existing file is refused unless overwrite:true). The reply carries saved
+{path, bytes, sha256}; with resultPath the full value (up to 2,000,000
+characters) goes to the file and the inline value is omitted. Over MCP the image
+tools return an image block plus a metadata text block (mimeType, bytes, sha256,
+sideEffects, warmup, pageState, saved, and any settle/fullPage/clip metadata).
+browser_screenshot also accepts fullPage:true (whole scrollable document via
+Page.getLayoutMetrics; the reply carries pageSize) or clip {x, y, width, height,
+scale} (document CSS pixels; mutually exclusive with fullPage) and settle:true
+or {waitForImages, quietMs, frames, timeoutMs}: after a reload, route change or
+scroll the first frame often shows a loading spinner even when every img reports
+complete, so settle waits for images and fonts, then for consecutive identical
+frames, and the reply carries settle {settled, timedOut, waitedMs, framesCaptured,
+imagesPending, fontsPending, readyState, ...}; a timeout still returns the frame,
+marked unsettled. A verified action interrupted by a navigation settles briefly
+and reports tabUrlNow, so a read-once race does not look like a dead end; a
+verified eval that commits or reloads a document is reported as outcome
+"navigated" (navigation.mechanism "document_navigation") instead of uncertain
+when the expectation is anyChange or a urlContains the new URL already satisfies.
 
 Verified write contract: every state-changing action MUST use its `_verified` variant — `browser_click_verified`, `browser_fill_verified`, `browser_upload_verified`, `browser_navigate_verified`, `browser_select_verified`, `browser_choose_verified`, `browser_action_verified`, `browser_eval_verified`. The non-verified variant is diagnostic only — it never proves what happened. After dispatch, an unobserved outcome is uncertain and non-retryable; re-observe and verify before the next action. Never replay an uncertain write.
 
 Describe a submit by its possible outcomes, not by one phrase: expect accepts anyOf (up to six alternatives such as urlContains, textAppears, elementLabelAppears), anyChange (any URL/text/DOM/network change from the pre-dispatch baseline, where DOM covers node count, inline style and class signatures, never true before dispatch) and stableForMs (the matched alternative must hold continuously, so a leftover toast cannot satisfy it; a branch may carry its own window). Two matchers observe changes a text check cannot see: elementGeometryChange {selector, tolerancePx 0..100, default 1} is satisfied only when the element's rect moved or resized by more than tolerancePx, and anyAttributeChange {selector, attribute?} compares one attribute (or every common one) against its pre-dispatch value. Both are baseline-bound: the pre-dispatch probe returns targetBaseline, the worker carries it into the post-dispatch check, and the pre-dispatch evaluation never receives it, so neither can produce a false not_dispatched. On success the reply carries outcome navigated|dom_changed|condition_met; on failure it carries validationErrors only when inline errors are visibly painted, otherwise outcome validation_error or no_change. A not_dispatched answer carries matchedIn (selector, visible, isTransient): when the match is a toast, change the condition instead of retrying. A commandId identifies one exact command; reusing it with different arguments returns command_id_params_mismatch plus suggestedCommandId and dispatches nothing - the recorded outcome is not replayed. When no ref can address the control (a hidden native input such as Element Plus .el-radio__original, or a javascript:void(0) SPA link), use browser_eval_verified with an expect and keep the result in the ledger; plain browser_eval stays a read probe. For a small captcha image use browser_captcha_capture (or browser_capture_element(ref, scale)) instead of injecting an overlay.
+
+Writes sent without commandId receive a generated one: the reply carries
+commandId plus commandIdGenerated:true, and browser_command_status {commandId}
+(local, read-only, never queued) returns the ledger record for that id or
+status:"not_found". Reads are not ledgered; a record says what the service
+dispatched, not that the page reached the goal. For readiness conditions a
+selector cannot express (a Vue or React store flag, window.__appReady, images
+loaded), call browser_wait_for {tabId, expression, timeoutMs, pollMs}: the
+extension service worker polls a read-only evaluation and returns
+status:"matched" with the truthy value, or status:"timeout" with lastValue or
+lastError. It holds the tab's command slot while waiting, so never use it to
+wait for a write you have not dispatched yet.
 
 For breakpoint debugging use browser_debugger: open a session on the tab, find the script URL with action:"scripts" plus urlFilter (an unfiltered list is a tail and can hide the page's own script), set a 1-based breakpoint, then trigger it asynchronously (evaluate "setTimeout(fn, N)") because a synchronous trigger pauses inside the call that made it and that call never returns. Poll action:"status" until paused, inspect with action:"frames", evaluate on a frame, then step or resume, and always finish with action:"close". While the tab is paused every other page tool returns status:"waiting" with reason:"tab_paused_by_debugger" instead of hanging; browser_health still answers and reports the pause. The session shows a debugging banner on that tab and blocks a manually opened DevTools from attaching meanwhile; a paused session nobody touches is resumed automatically after session.paused.autoResumeInMs, but close it explicitly when done. A logpoint is a breakpoint that records without pausing: action:"set_logpoint" requires logExpression, its condition logs and returns false, and action:"list_logpoints" lists the ones this session created. browser_devtools_capture now keeps bounded stackFrames on console, exception and log events instead of only the message line.
 

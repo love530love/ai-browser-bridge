@@ -16,7 +16,7 @@ export const TOOL_GROUPS = [
   { id: 'read', purpose: '读页面/定位/ref；扫不到就eval', tools: [
     'browser_at', 'browser_read', 'browser_eval', 'browser_eval_verified', 'browser_observe', 'browser_ax_snapshot', 'browser_find_text',
     'browser_find_element', 'browser_locate', 'browser_anchor', 'browser_anchor_write', 'browser_ocr', 'browser_shadow_tree', 'browser_frames', 'browser_performance',
-    'browser_wait_for_selector', 'browser_script_inventory', 'browser_source_map', 'browser_event_listeners',
+    'browser_wait_for_selector', 'browser_wait_for', 'browser_script_inventory', 'browser_source_map', 'browser_event_listeners',
     'browser_dom_snapshot', 'browser_framework_tree', 'browser_css_styles',
     'browser_interaction_context'
   ] },
@@ -60,7 +60,7 @@ export const TOOL_GROUPS = [
     'browser_hosts', 'browser_scheduler_status', 'browser_route_task'
   ] },
   { id: 'debug', purpose: '诊断', tools: [
-    'browser_health', 'browser_debug', 'browser_failure_help', 'browser_queue_status',
+    'browser_health', 'browser_debug', 'browser_failure_help', 'browser_queue_status', 'browser_command_status',
     'browser_agent_advice', 'browser_wait_until_ready', 'browser_capability_guide', 'browser_bridge_modes',
     'browser_execution_profile', 'browser_debugger', 'browser_ai_status',
     'browser_local_judge', 'browser_agent_guide', 'browser_capabilities', 'browser_tool_index',

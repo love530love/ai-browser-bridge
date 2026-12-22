@@ -29,7 +29,8 @@ const TOOL_CATEGORIES = {
       'browser_dom_snapshot', 'browser_framework_tree',
       'browser_ai_status', 'browser_capabilities', 'browser_tool_index',
       'browser_tool_search', 'browser_tool_schema',
-      'browser_queue_status', 'browser_agent_advice', 'browser_wait_until_ready', 'browser_capability_guide',
+      'browser_queue_status', 'browser_command_status', 'browser_agent_advice', 'browser_wait_until_ready', 'browser_capability_guide',
+      'browser_wait_for',
       'browser_hosts', 'browser_screenshot', 'browser_cookies',
       'browser_storage_read', 'browser_network_summary',
       'browser_css_styles', 'browser_request_headers'

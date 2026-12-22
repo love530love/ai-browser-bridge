@@ -1,3 +1,37 @@
+## 0.59.0 — 2026-12-22（**CNIPA 商标网批量近似检索现场报告六项修复：outputRoots 读产物白名单、截图 settle/fullPage/clip、verified reload 判 navigated、自动 commandId 与 browser_command_status、browser_wait_for；155 工具**）
+
+触发：[`docs/FIELD-REPORT-20261222-cnipa-wcjs-search.md`](docs/FIELD-REPORT-20261222-cnipa-wcjs-search.md)——0.58.0 实跑 CNIPA 商标网批量近似检索（20 查询、86 张截图、21,904,293 B）全程零 service-down，报告提出 P2×3 + P3×3。本版全部落地，报告 §八已写处置回执。
+
+### 修复与新增
+
+- **P2-1 读产物落盘白名单 `outputRoots`（`src/config.js` / `src/server.js` / `src/cli.js` / `src/tools.js`）**：`config.json` 新增可选 `outputRoots`（热读取）；配置后 `browser_screenshot.savePath`、`browser_capture_element.savePath`、`browser_eval.resultPath` 只认输出根，未配置或为空时回退 `uploadRoots`（向后兼容）。`node src/cli.js allow-output-root <dir>` 追加去重并写入绝对路径；`/status` 与 `doctor` 增加 `outputRoots` 计数；拒绝回执点名 `outputRoots` 与 `allow-output-root`。附带修 `loadConfig` 接受 `browserTarget:null`——此前 CLI 回写配置（`allow-upload-root`/`allow-output-root`）后二次加载报 `Invalid local configuration.`。
+- **P2-2 截图定屏 `settle`（`extension/page.js` / `extension/worker.js` / `src/tools.js`）**：新增只读页面探针 `browser_settle_probe`（图片/字体/readyState）。`browser_screenshot` 新增可选 `settle:true` 或 `{waitForImages=true, quietMs=300, frames=2, timeoutMs=8000}`：先等图片/字体，再连续截图直到 `frames` 帧字节一致；隐藏标签页保持 screencast 并逐帧 ack 供对比；超时仍返回最后一帧并标 `settled:false`、`timedOut:true` 与 `recommendedNextAction`。不传 `settle` 行为不变，仍返回 `pageState`。
+- **P2-3 整页/分区截图（`extension/worker.js` / `src/tools.js`）**：`browser_screenshot` 新增 `fullPage:true`（`Page.getLayoutMetrics` 取 `cssContentSize ?? contentSize`，`captureBeyondViewport:true`，回执带 `pageSize`）与 `clip:{x,y,width,height,scale}`（文档 CSS 像素，scale 0.1–4 默认 1）；二者互斥并在入队前校验。
+- **P3-1 verified reload 判 `navigated`（`extension/navigation-settle.js` / `extension/worker.js`）**：新增 `createDocumentNavigationTracker`；`browser_eval_verified` 派发期间监听本 tab `chrome.webNavigation.onCommitted/onCompleted`（frame 0）与 `chrome.tabs.onUpdated`（loading/complete）。文档被替换且 expect 为 `anyChange` 或新 URL 已满足 `urlContains`/`anyOf[].urlContains` 时按 `outcome:"navigated"` 返回（`navigation.mechanism:"document_navigation"`；同 URL 为 `document_replaced_by_reload`），而不是必然 `uncertain`；watcher 在 finally 停止，不重放写入，原有条件判定与 `tabUrlNow` 保留。
+- **P3-2 自动 `commandId` 与 `browser_command_status`（`src/server.js` / `src/tools.js` / `src/tool-index.js` / `src/agent-advice.js` / `src/priority-engine.js`）**：写调用省略 `commandId` 时服务端生成 UUID，回执附加 `commandId` 与 `commandIdGenerated:true`；只读工具不生成、不记账；显式传入的 `commandId` 不改变既有回放/失配语义（不回显）。新增只读本地工具 `browser_command_status{commandId}` 查当前进程账本（`found/record{hostId,tool,outcome,dispatched,recordedAt,ageMs,paramsHash}` 或 `status:"not_found"`）。
+- **P3-3 `browser_wait_for`（`extension/worker.js` / `src/tools.js` / `src/tool-index.js` / `src/priority-engine.js`）**：新增只读工具 `{tabId, expression, timeoutMs 100–30000 默认 10000, pollMs 50–2000 默认 250}`，由扩展 worker 轮询只读求值：真值返回 `status:"matched"` + `value/elapsedMs/polls`，超时返回 `status:"timeout"` + `lastValue/lastError`，断连/取消返回 `waiting` 可续查。持有该 tab 命令槽，不应用于等待尚未派发的写。
+- **测试兼容（`test/bridge.test.js` / `test/lease-service.test.js` / `test/field-report-1222.test.js`）**：更新 4 处旧严格断言以核对生成 `commandId` 新契约；`bridge.test.js` 的 `setup` 为每个测试使用临时 lease 文件，隔离真实 `.local/tab-leases.json` 中其他在线会话的租约（不改动真实租约）。新增 `test/field-report-1222.test.js` 12 项，覆盖 outputRoots 配置/端到端/热读取/回退、`allow-output-root` CLI、文档导航追踪器、`browser_settle_probe`、截图 schema/校验器 fullPage/clip/settle、生成 commandId + `browser_command_status` + 回放/失配/not_found、`browser_wait_for`、工具索引与优先级分类、worker/page 源码钉、MCP 截图元数据块。
+
+### 验收
+
+- 新增 `test/field-report-1222.test.js`：**12 pass / 0 fail**。
+- 全量 `npm test`：**1230 tests / 1230 pass / 0 fail / 0 cancelled**（基线 1218 + 新增 12；duration 163.7s）。
+- 定向 `test/bridge.test.js` + `test/lease-service.test.js`：41 pass / 0 fail。
+- 插件同步：`node scripts/sync-qoder-plugin.mjs` → `PLUGIN_SYNCED version=0.59.0`；`--check` → `PLUGIN_CHECK_OK version=0.59.0 skillFiles=1`；`--zip` → `qoder-plugin/dist/ai-browser-bridge-0.59.0.zip`（**24648 字节**，SHA256 `445fb0b307ae956292fadaa26b57ceeb273cb18215a103096c1caa6412b239b7`）；仓库源与插件副本 `SKILL.md` SHA256 均为 `6d0fbda962bde9d7123dbf7a6f90208105f994dd078f9100dd0fb9279b3b421c`。
+
+### 部署
+
+- 版本：package.json / extension/manifest.json / package-lock.json ×2 / `src/version.js`（读 package.json）→ **0.59.0**；`sync-qoder-plugin.mjs` → `PLUGIN_SYNCED version=0.59.0`，`--check` OK（skillFiles=1），`--zip` 前先做普通同步（`--zip` 自带检查）→ `qoder-plugin/dist/ai-browser-bridge-0.59.0.zip`（**24648 字节**，SHA256 `445fb0b307ae956292fadaa26b57ceeb273cb18215a103096c1caa6412b239b7`）。
+- 服务：首次（08:31Z 起）另一在线会话持有 tab 663204189 租约并持续 `browser_eval_verified` 写入，`restart-service-when-idle` 返回 `waiting/service_busy`，未清租约；待 08:50:17Z 租约到期且队列空后执行。`dry_run`（08:50:32Z）：`ok:true`、`wouldRestart:true`，listener pid 3776 / watchdog pid 34412 均 `identityVerified:true`，buildId `4f8a1e41…` → `6810f3a4…`。`--apply`（08:50:40Z）→ `status:"verified"`、intent `71c3ea91-f7f8-4e52-87d1-bb34542221a0`、pid 3776 → **80408**、`serviceVersion:"0.59.0"`、`deploymentStale:false`。
+- 复核（08:51:36Z）：`version:"0.59.0"`、`buildId:"6810f3a46395ba6122dc41b07dbede4b327ad28a3a3fd1deeb26de8cc84a0133"`、`buildIdCheck:"current"`、`deploymentStale:false`、`extensionVersionSkew:false`、`actionRequired:[]`、`upgradeRequired:false`、`errors:[]`、`activeCount:0`、`queued:0`、`tabLeases:[]`、`uploadRoots:7`、`outputRoots:0`、`hostCount:2`、两宿主 `connected:true`；`startup.previousExit.reason:"idle_restart"`、`classification:"planned_restart"`。
+- 扩展两宿主自载入重载（`browser_reload_extension`，`confirmation:"reload_extension_once"`，`method:"chrome.runtime.reload"`，`focusRequired:false`，`foregroundTaken:false`，errorJournal `none_recorded`、`panelInspected:false`）：`h-0b47a521c4384e90beb4` session `50707cbe-003b-4d46-8d15-20fe2a9342f3` → `2297c03c-8109-4971-a689-c82ff724ad89`；`h-b76b872f85d347a49e00` session `b37e3420-d575-4224-a0fd-25f7d11d152f` → `19a4c25f-1654-46e6-b336-3c7334d0f778`。复核 `browser_hosts` 两宿主均报 `extensionVersion:"0.59.0"`、`warnings:[]`；`browser_health` `toolSurface:{status:"current",mcpVersion:"0.59.0",toolCount:155,staleToolSurface:false}`。
+- 插件：`qoder plugin install <仓库>/qoder-plugin/ai-browser-bridge --scope user --json` → `ok:true`、`pluginId:"ai-browser-bridge@local"`、`version:"0.59.0"`、`path:"C:\Users\love\.qoder\plugins\cache\local\ai-browser-bridge\0.59.0"`；缓存内 `SKILL.md` SHA256 `6d0fbda962bde9d7123dbf7a6f90208105f994dd078f9100dd0fb9279b3b421c` 与仓库源、插件副本三处一致；`qoder plugin list --json` 见 0.59.0 `enabled:true`。
+- `doctor`：**14/14**（含 `output-roots:true`）。
+
+### 远端发布（GitHub Release `v0.59.0`）
+
+- 资产 `ai-browser-bridge-0.59.0.zip`（**24648 字节**，SHA256 `445fb0b307ae956292fadaa26b57ceeb273cb18215a103096c1caa6412b239b7`）；安装命令 `qoder plugin install https://github.com/love530love/ai-browser-bridge/releases/download/v0.59.0/ai-browser-bridge-0.59.0.zip --scope user`。
+
 ## 0.58.0 文档增补 1 — 2026-12-18（**2 小时静默退出源确认：WorkBuddy AI 国际版白天 2 小时孤儿巡检误杀 detached 启动的 bridge 服务；新增 `scripts/bridge-guard.ps1` 并接入清理器；纯文档+运维脚本，无版本升级，服务/插件无需同步**）
 
 触发：用户推断「2 小时节律应是 WorkBuddy AI 国际版白天 2 小时清理任务误清理」。同日只读核查**确认属实**，本条更正上方 0.58.0 的「未决」一项；完整证据链与验证记录见 [`docs/FIELD-REPORT-20261218-cnipa-fee-payment.md`](docs/FIELD-REPORT-20261218-cnipa-fee-payment.md) §九。

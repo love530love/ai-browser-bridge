@@ -37,7 +37,9 @@ export function loadConfig(create = false, file = configPath) {
   // logins are in the other one that looks like a wiped session. So the target is
   // recorded once, by whoever knows, and then always used verbatim.
   const target = config.browserTarget;
-  const validTarget = target === undefined || (target && typeof target === 'object' &&
+  // loadConfig() emits browserTarget:null when unset, so a config written back
+  // by CLI commands (allow-upload-root / allow-output-root) must reload cleanly.
+  const validTarget = target === undefined || target === null || (target && typeof target === 'object' &&
     typeof target.exePath === 'string' && target.exePath.length > 0 &&
     (target.userDataDir === undefined || typeof target.userDataDir === 'string') &&
     (target.profileDirectory === undefined || (typeof target.profileDirectory === 'string' && /^(Default|Profile \d+)$/.test(target.profileDirectory))) &&
@@ -45,6 +47,7 @@ export function loadConfig(create = false, file = configPath) {
   if (!Number.isInteger(config.port) || config.port < 1024 || config.port > 65535 ||
       !/^[a-f0-9]{64}$/.test(config.agentToken) || !/^[a-f0-9]{64}$/.test(config.extensionToken) ||
       (config.uploadRoots !== undefined && (!Array.isArray(config.uploadRoots) || config.uploadRoots.some(root => typeof root !== 'string' || !root))) ||
+      (config.outputRoots !== undefined && (!Array.isArray(config.outputRoots) || config.outputRoots.some(root => typeof root !== 'string' || !root))) ||
       (config.uploadMaxBytes !== undefined && (!Number.isInteger(config.uploadMaxBytes) || config.uploadMaxBytes < 1 || config.uploadMaxBytes > MAX_UPLOAD_MAX_BYTES)) ||
       (config.contentBoundaries !== undefined && typeof config.contentBoundaries !== 'boolean') ||
       (config.autoLaunchBrowser !== undefined && typeof config.autoLaunchBrowser !== 'boolean') ||
@@ -52,7 +55,7 @@ export function loadConfig(create = false, file = configPath) {
       (config.requireAgentIdentity !== undefined && typeof config.requireAgentIdentity !== 'boolean')) {
     throw new Error('Invalid local configuration.');
   }
-  return { ...config, uploadRoots: config.uploadRoots ?? [],
+  return { ...config, uploadRoots: config.uploadRoots ?? [], outputRoots: config.outputRoots ?? [],
     uploadMaxBytes: config.uploadMaxBytes ?? DEFAULT_UPLOAD_MAX_BYTES,
     contentBoundaries: config.contentBoundaries === true,
     browserTarget: validTarget && target ? target : null };

@@ -11,8 +11,11 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 const config = { port: 0, agentToken: 'a'.repeat(64), extensionToken: 'b'.repeat(64) };
-async function setup(t, options) {
-  const b = createBridge(config, options); const address = await b.listen();
+async function setup(t, options = {}) {
+  // A live agent may hold a tab lease in the real .local state; each test gets
+  // its own lease file so restart/desktop idle gates observe only this bridge.
+  const leaseStateFile = options.leaseStateFile ?? join(mkdtempSync(join(tmpdir(), 'aib-bridge-lease-')), 'tab-leases.json');
+  const b = createBridge(config, { leaseStateFile, ...options }); const address = await b.listen();
   t.after(() => b.close());
   return { b, base: `http://127.0.0.1:${address.port}`, wsUrl: `ws://127.0.0.1:${address.port}/extension` };
 }
@@ -299,7 +302,11 @@ test('upload is root-confined, hash-bound, and sends bytes without the local pat
     assert.equal(msg.args.filePath, undefined);
     ws.send(JSON.stringify({ type: 'result', id: msg.id, result: { selected: true, sha256 } }));
   });
-  assert.deepEqual(await bridge.call('browser_upload', { tabId: 1, ref: 'r', filePath, sha256 }), { selected: true, sha256 });
+  const uploaded = await bridge.call('browser_upload', { tabId: 1, ref: 'r', filePath, sha256 });
+  assert.equal(uploaded.selected, true);
+  assert.equal(uploaded.sha256, sha256);
+  assert.match(uploaded.commandId, /^[0-9a-f-]{36}$/);
+  assert.equal(uploaded.commandIdGenerated, true);
   assert.throws(() => bridge.call('browser_upload', { tabId: 1, ref: 'r', filePath, sha256: '0'.repeat(64) }), /mismatch/);
   assert.throws(() => bridge.call('browser_upload', { tabId: 1, ref: 'r', filePath: import.meta.filename, sha256 }), /outside/);
 });
@@ -314,7 +321,10 @@ test('two clients serialize; response ids match and audit omits typed content', 
   const first = b.call('browser_fill', { tabId: 1, ref: 'first', text: 'SECRET_1' });
   const second = b.call('browser_fill', { tabId: 1, ref: 'second', text: 'SECRET_2' });
   assert.equal(b.status().queued, 1);
-  assert.deepEqual(await Promise.all([first, second]), [{ value: 'SECRET_1' }, { value: 'SECRET_2' }]);
+  const results = await Promise.all([first, second]);
+  assert.deepEqual(results.map(result => ({ value: result.value })), [{ value: 'SECRET_1' }, { value: 'SECRET_2' }]);
+  assert.ok(results.every(result => typeof result.commandId === 'string' && result.commandIdGenerated === true));
+  assert.notEqual(results[0].commandId, results[1].commandId);
   assert.equal(received.length, 2); assert.notEqual(received[0].id, received[1].id);
   assert.equal(audit.length, 2); assert.ok(!JSON.stringify(audit).includes('SECRET'));
 });
@@ -462,7 +472,10 @@ test('judge:"require" blocks writes until Chrome on-device model allows them', a
   assert.equal(blocked.nextStep.tool, 'browser_local_judge');
 
   await b.call('browser_local_judge', { agent: 'judged', goal: 'submit the form', observation: 'form on screen', proposedAction: 'browser_click', riskLevel: 'medium' });
-  assert.deepEqual(await b.call('browser_click', { tabId: 1, ref: 'r', agent: 'judged' }), { ok: true }, 'a fresh allow verdict clears the write');
+  const allowed = await b.call('browser_click', { tabId: 1, ref: 'r', agent: 'judged' });
+  assert.equal(allowed.ok, true, 'a fresh allow verdict clears the write');
+  assert.equal(typeof allowed.commandId, 'string');
+  assert.equal(allowed.commandIdGenerated, true);
 
   // Reads never need the model, even for a judged agent.
   assert.deepEqual(await b.call('browser_read', { tabId: 1, maxChars: 500, agent: 'judged' }), { ok: true });
