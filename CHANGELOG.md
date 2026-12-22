@@ -30,7 +30,8 @@
 
 ### 远端发布（GitHub Release `v0.59.0`）
 
-- 资产 `ai-browser-bridge-0.59.0.zip`（**24648 字节**，SHA256 `445fb0b307ae956292fadaa26b57ceeb273cb18215a103096c1caa6412b239b7`）；安装命令 `qoder plugin install https://github.com/love530love/ai-browser-bridge/releases/download/v0.59.0/ai-browser-bridge-0.59.0.zip --scope user`。
+- Release：<https://github.com/love530love/ai-browser-bridge/releases/tag/v0.59.0>；资产 `ai-browser-bridge-0.59.0.zip`（**24648 字节**，SHA256 `445fb0b307ae956292fadaa26b57ceeb273cb18215a103096c1caa6412b239b7`，`state:"uploaded"`，GitHub digest 一致）；`gh release download` 回读副本与本地 `cmp` 逐字节一致（BYTE_IDENTICAL）。
+- 安装命令：`qoder plugin install https://github.com/love530love/ai-browser-bridge/releases/download/v0.59.0/ai-browser-bridge-0.59.0.zip --scope user`。
 
 ## 0.58.0 文档增补 1 — 2026-12-18（**2 小时静默退出源确认：WorkBuddy AI 国际版白天 2 小时孤儿巡检误杀 detached 启动的 bridge 服务；新增 `scripts/bridge-guard.ps1` 并接入清理器；纯文档+运维脚本，无版本升级，服务/插件无需同步**）
 
