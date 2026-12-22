@@ -33,6 +33,12 @@
 - Release：<https://github.com/love530love/ai-browser-bridge/releases/tag/v0.59.0>；资产 `ai-browser-bridge-0.59.0.zip`（**24648 字节**，SHA256 `445fb0b307ae956292fadaa26b57ceeb273cb18215a103096c1caa6412b239b7`，`state:"uploaded"`，GitHub digest 一致）；`gh release download` 回读副本与本地 `cmp` 逐字节一致（BYTE_IDENTICAL）。
 - 安装命令：`qoder plugin install https://github.com/love530love/ai-browser-bridge/releases/download/v0.59.0/ai-browser-bridge-0.59.0.zip --scope user`。
 
+### Qoder 插件市场（open.qoder.com）更新
+
+- 2026-12-22 在 open.qoder.com 发布中心（`view=skill-publish`）以 Google 登录（Zack Fair / love530love@gmail.com），对已发布的 `Chrome Browser Full Control` V 0.57.2 点「更新版本」走完 4 步向导并提交 V 0.59.0：上传 `ai-browser-bridge-0.59.0.zip`（**24648 字节**，SHA256 `445fb0b307ae956292fadaa26b57ceeb273cb18215a103096c1caa6412b239b7`，与 GitHub Release 资产同一文件，平台 presign-upload/parse-package 解析成功）；展示信息保留原值并补齐必填 `MCP 简介`（154 字符）；自测页附 `self-test-report-ai-browser-bridge-0.59.0.md`（**5955 字节**，SHA256 `9a731cca69bbdf9a7d1abd114bc2230a4542c0516ccc1b37985a49d39b34a025`，与 0.57.0、0.57.2 旧报告并列）；勾选「我已核对信息，确认提交审核」后点击「提交审核」→ toast「扩展已提交审核」（`browser_click_verified` `outcome:"condition_met"`，elapsedMs 580）。
+- 成功证据：刷新后分类计数 `审核中 1 / 需要修改 1 / 已撤销 0 / 已发布 0 / 已下架 0`；筛选「审核中」唯一卡片 `Chrome Browser Full Control 插件 · V 0.59.0 2026.12.22`。旧被退回技能草稿 `Chrome 浏览器完全操控（技能）` V 1.0.0 仍在「需要修改」，未撤回、未重投。
+- 全程经 AI Browser Bridge 后台通道（健康→标签页→观察；所有写入走 `_verified`，每步观察回执；隐藏标签页冻结 antd 动效时用 `browser_eval_verified` 去掉冻结 motion class 并 `finish()` 动效，未抢前台、未复制 Chrome 配置或凭据）。提交后已删除 uploadRoot 下 0.59.0 两份 staging 副本；桥开标签页 663204199 已关闭且租约释放（`lease:null`）。仅记录市场状态：源码/版本/buildId 未变（仍 `6810f3a4…`），标签 `v0.59.0` 仍指向 `4fe5b0f`。
+
 ## 0.58.0 文档增补 1 — 2026-12-18（**2 小时静默退出源确认：WorkBuddy AI 国际版白天 2 小时孤儿巡检误杀 detached 启动的 bridge 服务；新增 `scripts/bridge-guard.ps1` 并接入清理器；纯文档+运维脚本，无版本升级，服务/插件无需同步**）
 
 触发：用户推断「2 小时节律应是 WorkBuddy AI 国际版白天 2 小时清理任务误清理」。同日只读核查**确认属实**，本条更正上方 0.58.0 的「未决」一项；完整证据链与验证记录见 [`docs/FIELD-REPORT-20261218-cnipa-fee-payment.md`](docs/FIELD-REPORT-20261218-cnipa-fee-payment.md) §九。
