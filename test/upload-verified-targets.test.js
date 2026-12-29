@@ -17,17 +17,23 @@ const payload = {
   mimeSource: 'extension', sha256: 'a'.repeat(64), uploadMaxBytes: 16 * 1024 * 1024
 };
 
-function fixture() {
-  const makeInput = () => ({
-    tagName: 'INPUT', type: 'file', disabled: false, isConnected: true,
-    files: null, value: '',
-    getAttribute: () => null,
-    matches: () => false,
-    closest: () => null,
-    getClientRects: () => [],
-    getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0 }),
-    dispatchEvent() { return true; }
-  });
+function fixture(options = {}) {
+  const makeInput = () => {
+    const input = {
+      tagName: 'INPUT', type: 'file', disabled: false, isConnected: true,
+      files: null, value: '',
+      getAttribute: () => null,
+      matches: () => false,
+      closest: () => null,
+      getClientRects: () => [],
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0 }),
+      dispatchEvent(event) {
+        if (options.clearOnChange && event?.type === 'change') input.files = null;
+        return true;
+      }
+    };
+    return input;
+  };
   // display:none antd-style input: empty getClientRects(), so no ref can be
   // handed out and the visible() guard would reject it on the ref path.
   const input = makeInput();
@@ -127,4 +133,16 @@ test('browser_upload_verified accepts a ref to a hidden file input, not only sel
   assert.equal(result.selected.targetSource, 'ref');
   assert.equal(result.selected.fileName, 'resume.docx');
   assert.equal(input.files.length, 1);
+});
+
+test('a widget that clears its file input inside the change handler still reports the file as selected', async () => {
+  const { run, input } = fixture({ clearOnChange: true });
+  const result = await run('browser_upload_verified', { ...payload, selector: '#resume-upload', expect }, [], true);
+  assert.equal(result.__aibError, undefined, JSON.stringify(result));
+  assert.equal(result.selected.selected, true, JSON.stringify(result));
+  assert.equal(result.selected.fileName, 'resume.docx');
+  assert.equal(result.selected.size, bytes.length);
+  assert.equal(result.selected.inputClearedAfterDispatch, true);
+  assert.equal(result.selected.postDispatchFiles, 0);
+  assert.equal(input.files, null);
 });

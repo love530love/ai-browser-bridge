@@ -1,3 +1,23 @@
+## 0.60.0 — 2026-12-29（**云南电子税务局蓝字数电普票现场报告：upload 回执假阴性修复（派发前快照）、平台开票技能补全蓝字开具与 IDM 配方并随插件打包；155 工具**）
+
+触发：[`docs/FIELD-REPORT-20261229-yunnan-blue-invoice.md`](docs/FIELD-REPORT-20261229-yunnan-blue-invoice.md)——0.59.0 实跑云南电子税务局蓝字发票开具 3 张数电普票（19,289.90 元，PDF/OFD/XML 三件套归档并逐项核验 XML）。报告抓出 1 个 P1 回执假阴性、2 个 P2 技能/可发现性缺口与若干 P3 工具/site 适配；本版全部处置。
+
+### 修复与新增
+
+- **P1 `browser_upload_verified` 回执假阴性（`extension/page.js`）**：`applyUpload` 此前在派发 `input`/`change` 之后才读 `el.files`；antd rc-upload / Element 等上传组件会在自己的 change 处理器里清空原生 input（允许重选同一文件），导致文件已交付页面（税局回显"文件导入成功，处理项目信息记录 N 条，处理成功 N 条，0 条处理失败"）但回执 `selected:false / fileName:'' / size:0`，诱使 agent 重试重复导入。现改为在派发前快照本次赋值（校验 `name` 与 `size`），`selected`/`fileName`/`size` 取自快照；派发后原生 input 被清空时附带 `inputClearedAfterDispatch:true` 与 `postDispatchFiles:0`，`note` 明说以页面导入行/消息判断验收、而不是 input 是否仍持有文件。
+- **工具描述（`src/tools.js`）**：`browser_upload_verified` 描述同步新回执语义（`selected:true` + `inputClearedAfterDispatch:true` 仍表示本次已交付，用 `expect.textAppears` 或另读验收，绝不因旧宿主假阴性重放上传）。
+- **回归测试（`test/upload-verified-targets.test.js`）**：`fixture` 支持 `clearOnChange`；新增测试"change 处理器清空 file input 仍报 selected:true / inputClearedAfterDispatch:true / postDispatchFiles:0"。
+- **操作契约（`skills/ai-browser-bridge/SKILL.md`）**：新增 "Upload receipt semantics (0.60.0)" 段（假阴性成因、旧宿主回执处置、只读核对不重放）与 schema 限制段（`browser_eval` 无 timeoutMs；`browser_eval_verified.anyOf` 分支仅 `textAppears/urlContains/elementLabelAppears`，`anyChange` 仅顶层；`browser_click_verified.timeoutMs≤10000`；`browser_wait_until_ready` 无 `tabId`；`browser_at` 最多 8 个可交互元素；`TIMEOUT_UNKNOWN`/uncertain 可能延迟生效先只读核实；"非法请求"弹窗关闭后先对账）。
+- **站点配方（`skills/platform-invoice-upload/SKILL.md`）**：新增 **§1.1 蓝字发票开具（非平台客户·数电普票）**——入口 URL、`选择开具信息`顶部抽屉 Vue2 `el.__vue__` 向上找 `formData` + `handleConfim()`、初始页 input 索引与 `browser_at` ref 映射、税局 xlsx 模板（sheet `1-明细模板`、第 4 行起列序与 0.01 税率）、明细导入右侧抽屉与成功文案、`table[1]` 每行 input 值序读回、抽屉动画冻结、非法请求弹窗处理、预览→开具→成功页/剩余额度、PDF（IDM）与 OFD/XML（直落）差异、数电普票 XML 节点映射（`UnPrice`=不含税单价、`Amount`=不含税金额、`ComTaxAm`=税额、`TotaltaxIncludedAmount`=含税金额、`TaxClassificationCode` 19 位、`TaxBureauSignature` 等）；新增 **§1.2 IDM 下载确认 PowerShell UIAutomation 配方**（`ShowWindow(5)`/`SetForegroundWindow`、AutomationId `1006` 中心真实 `mouse_event`、`1079` 子控件 `PostMessage(0x00F5)` BM_CLICK）；frontmatter description 增补蓝字开具/明细导入/数电普票关键词，§8 增补本次现场报告链接。
+- **插件多技能打包（`scripts/sync-qoder-plugin.mjs` 等）**：同步目标从单个 `ai-browser-bridge` 扩为 `['ai-browser-bridge', 'platform-invoice-upload']`（同步前清空目标技能目录；`--check` 逐技能校验文件列表与字节并拒绝多余技能目录，日志 `skillFiles=2`/`skills=…`）；此前 `platform-invoice-upload` 只在仓库 `skills/` 下、安装 Qoder 插件后技能列表不可见。同步更新根 `README.md`、`qoder-plugin/ai-browser-bridge/README.md`、`AGENTS.md`、`docs/DEVELOPMENT-GUIDE.md` 的双技能说明。
+
+### 验收
+
+- 全量 `npm test`：**1231 tests / 1231 pass / 0 fail / 0 cancelled**（基线 1230 + 新增 1；duration 438.8s）。
+- 定向 `test/upload-verified-targets.test.js`：**7 pass / 0 fail**（含新增清空 input 回归测试）。
+- 插件同步：`node scripts/sync-qoder-plugin.mjs` → `PLUGIN_SYNCED version=0.60.0 skills=ai-browser-bridge,platform-invoice-upload`；`--check` → `PLUGIN_CHECK_OK version=0.60.0 skillFiles=2`；`--zip` → `qoder-plugin/dist/ai-browser-bridge-0.60.0.zip`（**35639 字节**，SHA256 `dfc0f5469dd03a1edef2e209791463d123ab7ac5491543f6283daffbd45fe4cd`）；仓库源与插件副本两份 `SKILL.md` SHA256 一致（ai-browser-bridge `cd913f17281a3b34dbee0c3e734c0ef565f086f375bddd2e24fc556b1ae529cc`，platform-invoice-upload `f5395c4370cc5f8859bef629d5157a6d2111a5f288d10c3f94fd294fa763ded2`）。
+- 现场报告：`docs/FIELD-REPORT-20261229-yunnan-blue-invoice.md`（9313 字节，SHA256 `a1030f5806a9a29cddddea3af56b0e933aa1ded99fb79d795eca39aa8030890a`）。
+
 ## 0.59.0 — 2026-12-22（**CNIPA 商标网批量近似检索现场报告六项修复：outputRoots 读产物白名单、截图 settle/fullPage/clip、verified reload 判 navigated、自动 commandId 与 browser_command_status、browser_wait_for；155 工具**）
 
 触发：[`docs/FIELD-REPORT-20261222-cnipa-wcjs-search.md`](docs/FIELD-REPORT-20261222-cnipa-wcjs-search.md)——0.58.0 实跑 CNIPA 商标网批量近似检索（20 查询、86 张截图、21,904,293 B）全程零 service-down，报告提出 P2×3 + P3×3。本版全部落地，报告 §八已写处置回执。

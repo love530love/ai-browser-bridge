@@ -231,6 +231,30 @@ status:"matched" with the truthy value, or status:"timeout" with lastValue or
 lastError. It holds the tab's command slot while waiting, so never use it to
 wait for a write you have not dispatched yet.
 
+Upload receipt semantics (0.60.0): browser_upload_verified snapshots the file
+assignment before dispatching input/change, because upload widgets such as
+antd rc-upload and Element clear the native input inside their own change
+handler (to allow re-selecting the same file). A reply with selected:true and
+inputClearedAfterDispatch:true (postDispatchFiles:0) means THIS call delivered
+the file while the DOM input is now empty - that is normal, not a failure. Judge
+page acceptance from the imported row or message (expect.textAppears) or a
+separate read, never from whether the input still holds files. Earlier versions
+read el.files after dispatch and reported selected:false / size:0 for a
+successful delivery; if an older host returns that shape, re-read the page for
+the imported row or success text before deciding, and never replay the upload.
+
+Schema limits worth knowing before composing calls: browser_eval has no timeoutMs
+(use elapsedMs); browser_eval_verified accepts timeoutMs and its anyOf branches
+allow only textAppears, urlContains and elementLabelAppears (branch-level
+stableForMs yes, anyChange only at top level); browser_click_verified timeoutMs
+is capped at 10000; browser_wait_until_ready accepts only timeoutMs, idle and
+agent (no tabId); browser_at returns at most 8 actionable elements, so index
+into inputs with browser_eval when a form has more. A click timeout such as
+TIMEOUT_UNKNOWN or an uncertain outcome may still take effect later (slow
+drawers, SPA re-render): re-observe read-only first. On sites that pop "非法请求"
+or similar warnings, close the dialog, re-read state and confirm whether the
+previous write landed before dispatching anything again.
+
 For breakpoint debugging use browser_debugger: open a session on the tab, find the script URL with action:"scripts" plus urlFilter (an unfiltered list is a tail and can hide the page's own script), set a 1-based breakpoint, then trigger it asynchronously (evaluate "setTimeout(fn, N)") because a synchronous trigger pauses inside the call that made it and that call never returns. Poll action:"status" until paused, inspect with action:"frames", evaluate on a frame, then step or resume, and always finish with action:"close". While the tab is paused every other page tool returns status:"waiting" with reason:"tab_paused_by_debugger" instead of hanging; browser_health still answers and reports the pause. The session shows a debugging banner on that tab and blocks a manually opened DevTools from attaching meanwhile; a paused session nobody touches is resumed automatically after session.paused.autoResumeInMs, but close it explicitly when done. A logpoint is a breakpoint that records without pausing: action:"set_logpoint" requires logExpression, its condition logs and returns false, and action:"list_logpoints" lists the ones this session created. browser_devtools_capture now keeps bounded stackFrames on console, exception and log events instead of only the message line.
 
 Changing what a running script does is done with action:"evaluate" (redefine the function or the global), not with action:"set_script_source". That action is wired up and correctly validated, but the browser refuses it: current Chrome answers Debugger.setScriptSource with the ServerError "setScriptSource functionality no longer available", returned from an unconditional stub in V8 before any argument is read. It replies reason:"script_edit_removed_by_v8" with blockedBy:"v8_inspector" and a list of alternatives, applied is always false, and it is never retried - do not send it again with a different scriptId, a different source or without dryRun, because the outcome cannot change. Use evaluate instead, and describe what it did accurately: it changes behaviour immediately without a reload, but the script text, its line numbers and its source map stay exactly as they were.

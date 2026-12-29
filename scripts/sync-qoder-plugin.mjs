@@ -5,8 +5,12 @@ import { join, relative } from 'node:path';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const PLUGIN = join(ROOT, 'qoder-plugin', 'ai-browser-bridge');
-const SKILL_SRC = join(ROOT, 'skills', 'ai-browser-bridge');
-const SKILL_DST = join(PLUGIN, 'skills', 'ai-browser-bridge');
+const SKILL_NAMES = ['ai-browser-bridge', 'platform-invoice-upload'];
+const SKILLS = SKILL_NAMES.map((name) => ({
+  name,
+  src: join(ROOT, 'skills', name),
+  dst: join(PLUGIN, 'skills', name)
+}));
 const MANIFEST = join(PLUGIN, '.qoder-plugin', 'plugin.json');
 const version = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version;
 const args = new Set(process.argv.slice(2));
@@ -26,29 +30,41 @@ function check() {
     const declared = join(PLUGIN, manifest[key]);
     if (!existsSync(declared)) failures.push(`${key} path missing: ${manifest[key]}`);
   }
-  const src = listFiles(SKILL_SRC).sort();
-  const dst = existsSync(SKILL_DST) ? listFiles(SKILL_DST).sort() : [];
-  if (src.join('|') !== dst.join('|')) failures.push('skill file list differs');
-  for (const file of src) {
-    const target = join(SKILL_DST, file);
-    if (existsSync(target) && !readFileSync(join(SKILL_SRC, file)).equals(readFileSync(target))) {
-      failures.push(`skill drift: ${file}`);
+  let skillFiles = 0;
+  for (const { name, src: skillSrc, dst: skillDst } of SKILLS) {
+    const src = listFiles(skillSrc).sort();
+    const dst = existsSync(skillDst) ? listFiles(skillDst).sort() : [];
+    skillFiles += src.length;
+    if (src.join('|') !== dst.join('|')) failures.push(`skill file list differs: ${name}`);
+    for (const file of src) {
+      const target = join(skillDst, file);
+      if (existsSync(target) && !readFileSync(join(skillSrc, file)).equals(readFileSync(target))) {
+        failures.push(`skill drift: ${name}/${file}`);
+      }
     }
   }
+  const packaged = existsSync(join(PLUGIN, 'skills'))
+    ? readdirSync(join(PLUGIN, 'skills'), { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort()
+    : [];
+  const missing = packaged.filter((name) => !SKILL_NAMES.includes(name));
+  if (missing.length) failures.push(`unexpected packaged skills: ${missing.join(', ')}`);
   if (failures.length) {
     console.error(`PLUGIN_CHECK_FAILED\n${failures.join('\n')}`);
     process.exit(1);
   }
-  console.log(`PLUGIN_CHECK_OK version=${version} skillFiles=${src.length}`);
+  console.log(`PLUGIN_CHECK_OK version=${version} skillFiles=${skillFiles}`);
 }
 
 function sync() {
-  mkdirSync(SKILL_DST, { recursive: true });
-  cpSync(SKILL_SRC, SKILL_DST, { recursive: true });
+  for (const { src, dst } of SKILLS) {
+    rmSync(dst, { recursive: true, force: true });
+    mkdirSync(dst, { recursive: true });
+    cpSync(src, dst, { recursive: true });
+  }
   const manifest = JSON.parse(readFileSync(MANIFEST, 'utf8'));
   manifest.version = version;
   writeFileSync(MANIFEST, `${JSON.stringify(manifest, null, 2)}\n`);
-  console.log(`PLUGIN_SYNCED version=${version}`);
+  console.log(`PLUGIN_SYNCED version=${version} skills=${SKILL_NAMES.join(',')}`);
 }
 
 function zip() {

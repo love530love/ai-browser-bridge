@@ -53,12 +53,25 @@ export async function pageOperation(name, args, allowedOrigins, allSites = false
     const transfer = new DataTransfer();
     transfer.items.add(new File([bytes], args.fileName, { type: args.mimeType || 'application/octet-stream', lastModified: Date.now() }));
     el.files = transfer.files;
+    // Snapshot what this call assigned BEFORE dispatching: upload widgets such
+    // as antd rc-upload clear the native input inside their own change handler,
+    // so reading el.files afterwards reported selected:false/size:0 for an
+    // upload the page had actually received (Yunnan e-tax invoice detail import,
+    // 2026-12-29) and invited a duplicate retry.
+    const assignedFile = el.files?.length === 1 ? el.files[0] : null;
+    const assigned = !!assignedFile && assignedFile.name === args.fileName && assignedFile.size === bytes.length;
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
-    return { selected: el.files?.length === 1, fileName: el.files?.[0]?.name || '', size: el.files?.[0]?.size ?? 0,
+    const remaining = el.files?.length ?? 0;
+    const clearedAfterDispatch = assigned && remaining === 0;
+    return { selected: assigned,
+      fileName: assigned ? assignedFile.name : '', size: assigned ? assignedFile.size : 0,
+      ...(clearedAfterDispatch ? { inputClearedAfterDispatch: true, postDispatchFiles: remaining } : {}),
       sha256: args.sha256, mimeType: args.mimeType, mimeSource: args.mimeSource,
       targetSource, ...throttledInfo(),
-      note: 'File selected in DOM; page acceptance and submission require separate observation.' };
+      note: clearedAfterDispatch
+        ? 'The page cleared the native input in its change handler (typical of upload widgets that reset before an async upload). selected:true means this call delivered the file; page acceptance and submission require separate observation - wait for the page imported row or message.'
+        : 'File selected in DOM; page acceptance and submission require separate observation.' };
   };
   // CNIPA P1-2: window.focused:true does NOT mean the document is visible. A
   // hidden document throttles timers, which is why antd leave animations can

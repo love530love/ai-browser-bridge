@@ -34,7 +34,7 @@ node -e "const m=JSON.parse(require('fs').readFileSync('extension/manifest.json'
 源码版本一致只是第一层。发布完成前还必须：
 
 1. `npm test` 全量通过。
-2. `node scripts/sync-qoder-plugin.mjs --zip` 重新生成插件 ZIP；插件版本与 Skill 副本必须跟随仓库。
+2. `node scripts/sync-qoder-plugin.mjs --zip` 重新生成插件 ZIP；插件版本与两个 Skill 副本（ai-browser-bridge、platform-invoice-upload）必须跟随仓库。
 3. `node src/cli.js restart-service-when-idle --apply` 空闲重启服务，确认 `/status` 的 `runningVersion` 与 `runningBuildId` 和磁盘一致。
 4. 对 `browser_hosts` 返回的**每个** host 调用 `browser_reload_extension`，确认 `extensionVersion` 为新版本，且 `foregroundTaken:false`。
 5. 执行 `qoder plugin install "<仓库绝对路径>/qoder-plugin/ai-browser-bridge" --scope user`（或经 Qoder 插件视图安装 ZIP），确认 `qoder plugin list`、`installed_plugins_v2.json` 与插件缓存目录都是新版本。

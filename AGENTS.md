@@ -163,7 +163,7 @@ Before starting or resuming browser-platform work:
 A version update is not complete at source commit. Before calling a release done, synchronize every local development/test surface and verify it:
 
 1. Version agrees in `package.json`, `extension/manifest.json`, both `package-lock.json` version fields, and `src/version.js`; run the full `npm test`.
-2. Regenerate the Qoder plugin with `node scripts/sync-qoder-plugin.mjs --zip` so its Skill copy and version match the repository.
+2. Regenerate the Qoder plugin with `node scripts/sync-qoder-plugin.mjs --zip` so its Skill copies (ai-browser-bridge, platform-invoice-upload) and version match the repository.
 3. Restart the local service through `restart-service-when-idle --apply`; confirm the running version and `buildId` equal the disk values.
 4. Reload the extension on every connected host and confirm each reports the new `extensionVersion`.
 5. Install the new plugin ZIP through the Qoder local plugin installer and confirm the installed version in the plugin record/cache.

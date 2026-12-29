@@ -1,6 +1,6 @@
 ---
 name: platform-invoice-upload
-description: 用 AI Browser Bridge 在已登录 Chrome 里完成平台开票双向全链路：云南电子税务局开数电票（含红冲重开）→ 拼多多/淘宝/抖音商家后台提交发票；以及平台给我方开票的逐笔申请、历史下载、核验归档。凡涉及 mms.pinduoduo.com/cashier、myseller.taobao.com/whale-accountant/invoice、fxg.jinritemai.com/ffa/m-invoice、fxg.jinritemai.com/ffa/saas/platform-invoice、invoicefile/view?bill_id=、dppt.yunnan.chinatax.gov.cn、IDM 下载确认、文件上传对话框的任务，先读本 skill。
+description: 用 AI Browser Bridge 在已登录 Chrome 里完成平台开票双向全链路：云南电子税务局蓝字发票开具（明细导入 xlsx、预览开具、PDF/OFD/XML 下载与 XML 核验）与红冲重开 → 拼多多/淘宝/抖音商家后台提交发票；以及平台给我方开票的逐笔申请、历史下载、核验归档。凡涉及 mms.pinduoduo.com/cashier、myseller.taobao.com/whale-accountant/invoice、fxg.jinritemai.com/ffa/m-invoice、fxg.jinritemai.com/ffa/saas/platform-invoice、invoicefile/view?bill_id=、dppt.yunnan.chinatax.gov.cn、blue-invoice-makeout、明细导入、数电普票、IDM 下载确认、文件上传对话框的任务，先读本 skill。
 ---
 
 # 平台开票（税局开票 → 平台回传）操作 skill
@@ -32,6 +32,59 @@ description: 用 AI Browser Bridge 在已登录 Chrome 里完成平台开票双�
 - 下载票据：结果行点"交付" → 对话框"发票下载PDF / 发票下载OFD / 下载为XML"。
 - IDM 拦截下载：Chrome 侧下载会变 `interrupted / USER_CANCELED / bytesReceived:0`（bridge `browser_downloads` 可见），这是 IDM 接管而不是下载失败。0.49.0 起列表与 `browser_download_wait` 会标 `externalDownloadManagerSuspected` 并给出下一步，**不要重放点击或另起下载**。用 PowerShell `Get-Process IDMan` 取 `MainWindowTitle`（通常"下载文件信息"），AutoIt `winActivate` → `controlClick("开始下载(&S)")`，或 `windows_control.get_ui_tree` → `invoke_element`（automation_id 1006）。用户明确要求"点确认下载"时替代手动点击。
 - 交付弹窗复用同一 `.t-dialog__ctx` 容器，按钮集合固定：邮箱交付/二维码交付/发票下载PDF/发票下载OFD/下载为XML/发票打印/返回。只点需要的按钮，不点"继续发送"。
+
+### 1.1 蓝字发票开具（非平台客户·数电普票，2026-12-29 实测）
+
+入口直达 `https://dppt.yunnan.chinatax.gov.cn:8443/blue-invoice-makeout/invoice-makeout`（或 发票业务 → 蓝字发票开具）。页面结构随版本可能变化，每次先 `browser_at` 重读，不凭旧索引硬填。
+
+**开工与抽屉**：先 `browser_at`/`browser_read` 观察。"选择开具信息"顶部抽屉 `.t-drawer--top` 选电子发票 + 普通发票 → 确定。抽屉是 Vue2：直接改 input 不触发 v-model 校验；从元素 `el.__vue__` 向上 `$parent` 找带 `formData` 的组件（实测 hops=2），写字段后调 `handleConfim()`（页面原拼写）确认。Vue3 的 `__vueParentComponent` 在本站取不到。
+
+**购方/销方字段**：初始页 `document.querySelectorAll('input')` 索引（0 起，仅供核对）：0=隐藏、1=是否开给自然人 checkbox、2=名称、3=税号、4=地址、5=地址电话是否展示 checkbox（true）、6=电话、7=开户行、8=开户行账号是否展示 checkbox（true）、9=账号、10=隐藏值 "1"、13~15=销方名称/税号/地址、16 与 19=销方展示 checkbox（false）、17/18=销方电话/开户行、20=销方账号。写操作走 `browser_fill_verified`/`browser_choose_verified`（`browser_at` 实测 ref：:4 名称 :6 税号 :7 地址 :8 checkbox :9 电话 :10 开户行 :11 checkbox :12 账号）。勾选展示后地址、电话、开户行、账号显示在票面备注区（数电普票 XML 无独立 Remark 节点）。填完可点"保存客户信息"（仅存常用信息，不改变票面）。销方信息为系统带出，只读核对，不改。
+
+**明细导入（税局 xlsx 模板）**：底稿 xlsx 用税局模板：sheet 名 `1-明细模板`，第 4 行起列顺序 = 项目名称（不带 `*简称*`）| 19 位税收分类编码 | 规格型号 | 单位 | 数量 | 含税单价 | 含税金额 | 税率（0.01 表示 1%）。点「明细导入」打开右侧抽屉 `.t-drawer--right.t-drawer--open`，文件框为 `.t-drawer--open input[type=file]`；含税单选默认 value=2（含税），不改。用 `browser_upload_verified`（`selector: '.t-drawer--open input[type=file]'`，`expect.textAppears: "文件导入成功"`）上传。成功文案：`文件导入成功，处理项目信息记录 N 条，处理成功 N 条，0 条处理失败。` **验收看这行文案 + 主表回填**，不看 input 是否仍持有文件：antd 式上传组件会在 change 处理器里清空原生 input。0.60.0 起回执在派发事件前快照，仍报 `selected:true` 并附 `inputClearedAfterDispatch:true` / `postDispatchFiles:0`；旧版回执出现 `selected:false/size:0` 是假阴性——先只读核对主表与成功文案，绝不重放上传。
+
+- 抽屉卡住/点不到：`const w=document.querySelector('.t-drawer--open'); w.style.transition='none'; w.style.transform='translateX(0px)'`（顶部抽屉用 `translateY(0px)`）冻结动画后再操作。
+- 偶现弹窗"提示 非法请求 关闭"：点"关闭" → 重新 `browser_at` 观察；先只读核对刚才写操作是否已生效，禁止直接重放。
+- 主表明细表 = `document.querySelectorAll('table')[1]`；每行 `tbody tr td input` 值依次为 `["", 项目名称, 规格型号, 单位, 数量, 含税单价, 金额含税, "1%", 税额]`（项目名称由系统自动加 `*简称*`）。逐行读回与底稿核对项目名称、规格、单位、数量、单价、含税金额、税率、税额，再核价税合计与大写。
+- 「预览发票」弹窗"发票预览"：逐项核对买卖方、全部明细、备注区四项、开票人；核对无误再点「发票开具」。开票金额/购方/明细属财务动作，提交前须经用户确认清单。
+- 成功页：开票成功 / 开票时间 / 价税合计 / 数电发票号码 / 当前可开具发票额度 / 继续开票 / 发票下载PDF / 发票下载OFD / 下载为XML。记录票号、开票时间、价税合计与剩余额度（额度按不含税金额扣减）。若出现扫脸或风险提示，交还用户处理。
+
+**下载三件套**：
+- PDF：Chrome 下载由 IDM 接管（`browser_downloads` 显示 `interrupted/USER_CANCELED`，不是失败，不重放）。逐个用 §1.2 PowerShell UIAutomation 点「开始下载(S)」（1006）并关「下载完成」弹窗（1079）。落盘 `E:\Downloads\Documents\dzfp_<票号>_<购方>_<时间戳>.pdf`。
+- OFD 与 XML：Chrome 直接落盘 `E:\Downloads\`（不经 IDM、无弹窗）；XML 为 zip，解压到新建独立空临时目录后只读解析，`python -I` 读取，不执行其中任何内容。
+
+**XML 核验（数电普票）**：根 `EInvoice`：`Header/EIid`（票号）、`InherentLabel`（蓝字 Y / 电子发票 01 / 普通发票 02 / 纳税人类型 2 / 网页开票 1）、`SellerInformation` 与 `BuyerInformation`（名称、税号、地址、电话、开户行、账号；票面备注四项即 BuyerAddr/BuyerTelNum/BuyerBankName/BuyerBankAccNum）、`BasicInformation`（TotalAmWithoutTax、TotalTaxAm、TotaltaxIncludedAmount、大写等）、`IssuItemInformation`（ItemName、SpecMod、MeaUnits、Quantity、UnPrice=不含税单价、Amount=不含税金额、ComTaxAm=税额、TotaltaxIncludedAmount=含税金额、TaxRate、TaxClassificationCode 19 位）、`TaxSupervisionInfo`、`TaxBureauSignature/SignatureTime`（TaxBureauCode 15300000000，算法 1.2.156.10197.1.501 DETACH）、`RequestTime`、`Drawer`、`SellerAuthentication/AuthenticationMethods=01`。XML 与主表/预览/底稿逐项核对一致后，三件套算 SHA256 入台账。
+
+### 1.2 IDM 下载确认：PowerShell UIAutomation 配方（2026-12-29 实测）
+
+```powershell
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public class W {
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, UIntPtr e);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+}
+"@
+[W]::SetProcessDPIAware() | Out-Null
+$p = Get-Process IDMan | Where-Object MainWindowTitle | Select-Object -First 1
+[W]::ShowWindow($p.MainWindowHandle, 5) | Out-Null
+[W]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
+$root = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
+$cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, "1006")
+$btn = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
+$r = $btn.Current.BoundingRectangle
+[W]::SetCursorPos([int]($r.X + $r.Width/2), [int]($r.Y + $r.Height/2)) | Out-Null
+[W]::mouse_event(2,0,0,0,[UIntPtr]::Zero); [W]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+```
+
+- 「开始下载(S)」按钮必须用真实鼠标事件（SetForegroundWindow + SetCursorPos + mouse_event）才生效，InvokePattern 常无效；窗口需先 `ShowWindow(5)` 恢复。
+- 关「下载完成」弹窗：找到 AutomationId `1079` 控件，取 `Current.NativeWindowHandle` 后 `[W]::PostMessage($h, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)`（BM_CLICK）。
+- 一次只处理一个弹窗；关闭后核对文件落盘与大小，再做下一张。每张 PDF 都要点一次确认。
 
 ## 2. 拼多多（上海寻梦）
 
@@ -101,5 +154,6 @@ description: 用 AI Browser Bridge 在已登录 Chrome 里完成平台开票双�
 
 - 现场报告：`docs/FIELD-REPORT-20261118-platform-invoice.md`（P0-0 工具面错配、upload stale、navigate 子串、遮罩、无标签激活、IDM）
 - 现场报告：`docs/FIELD-REPORT-20261120-platform-invoice-download.md`（隐藏标签 window.open 静默拦截、内网 TOS、IDM 二次出现、fetch 截断）
+- 现场报告：`docs/FIELD-REPORT-20261229-yunnan-blue-invoice.md`（云南电子税务局蓝字数电普票 3 张开具全程、upload 回执假阴性修复、明细导入模板与 XML 核验、IDM UIAutomation 配方、工具参数限制）
 - 升级方案：`docs/UPGRADE-PLAN-20261118-platform-invoice-site-feedback.md`（源码坐标 + 验收）
 - 全链路复盘：`J:\WorkAndData\双柏彝笙商城\60_店铺经营\平台开票_20261118\复盘_平台开票全链路_20261118.md`

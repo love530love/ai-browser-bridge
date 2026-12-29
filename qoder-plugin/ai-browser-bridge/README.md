@@ -1,6 +1,6 @@
 # AI Browser Bridge（Qoder 插件）
 
-把本机 AI Browser Bridge 的浏览器操作契约（Skill）与 MCP stdio 入口打包成可安装插件。插件不自带服务代码：MCP 只是客户端入口，真正的执行者是本机 `src/server.js` 服务与用户已授权的 Chrome 扩展。
+把本机 AI Browser Bridge 的浏览器操作契约（`skills/ai-browser-bridge`）与站点开票配方（`skills/platform-invoice-upload`）连同 MCP stdio 入口打包成可安装插件。插件不自带服务代码：MCP 只是客户端入口，真正的执行者是本机 `src/server.js` 服务与用户已授权的 Chrome 扩展。
 
 ## 前置条件
 
@@ -30,8 +30,8 @@
 插件版本跟随仓库 `package.json`。发布前执行：
 
 ```powershell
-node scripts/sync-qoder-plugin.mjs          # 同步 skills 副本并写版本
-node scripts/sync-qoder-plugin.mjs --check  # 校验 Skill/版本是否漂移
+node scripts/sync-qoder-plugin.mjs          # 同步两个 skills 副本并写版本
+node scripts/sync-qoder-plugin.mjs --check  # 校验 Skill 副本/技能目录/版本是否漂移
 node scripts/sync-qoder-plugin.mjs --zip    # 先校验再生成 dist ZIP
 ```
 
